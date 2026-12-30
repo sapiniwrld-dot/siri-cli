@@ -114,3 +114,7 @@ The instructions were adjusted using these same tasks, so expect lower results o
 ## Development
 
 `swift test` runs the tests without the model. `siri-eval` uses the real model and approves file changes automatically, in temporary folders only.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
