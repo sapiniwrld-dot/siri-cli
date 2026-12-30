@@ -4,20 +4,32 @@ import Foundation
 /// handles one tool call, and one approval question, at a time.
 public actor Toolbox {
     static let maxOutput = 6_000
+    static let maxCalls = 15
     static let refusal = "The user refused this. Do not try again. Ask what they want instead."
 
     var workspace: Workspace
     let ui: any UserInterface
+    private var calls = 0
 
     public init(workspace: Workspace, ui: any UserInterface) {
         self.workspace = workspace
         self.ui = ui
     }
 
-    public func undo() -> String { attempt { try workspace.undo() } }
+    /// Call before each user request: resets the tool-call limit.
+    public func beginRequest() { calls = 0 }
+
+    /// Returns once any tool call in progress has finished.
+    public func settle() {}
+
+    public func undo() -> String {
+        do { return try workspace.undo() } catch { return "Error: \(error)" }
+    }
 
     /// Errors go back to the model as text, so it can correct itself.
     func attempt(_ work: () throws -> String) -> String {
+        calls += 1
+        guard calls <= Self.maxCalls else { return "Error: tool limit reached. Stop calling tools and tell the user what is left to do." }
         do { return try work() } catch { return "Error: \(error)" }
     }
 
@@ -96,6 +108,9 @@ public actor Toolbox {
                 throw ToolError("oldText was not found. Copy it exactly from read_file, including indentation.")
             }
             guard count == 1 else { throw ToolError("oldText matches \(count) places. Include more lines around it.") }
+            if let line = repeatedLine(in: text, oldText: oldText, newText: newText) {
+                throw ToolError("newText repeats the line `\(line)` that comes right after oldText, which would duplicate it. Make oldText cover every line that newText replaces.")
+            }
             let edited = text.replacingOccurrences(of: oldText, with: newText, options: .literal)
             let result = windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited
             return try save(result, to: url, path: path, before: before, title: "edit \(name)", preview: diff(from: text, to: edited))
@@ -125,6 +140,19 @@ public actor Toolbox {
         try workspace.write(data, to: url, replacing: before)
         return before == nil ? "Created." : "Edited."
     }
+}
+
+/// The model sometimes gives one line as oldText and the whole block as newText.
+/// Returns the following line when newText already contains it and oldText does not.
+func repeatedLine(in text: String, oldText: String, newText: String) -> String? {
+    guard let range = text.range(of: oldText, options: .literal) else { return nil }
+    func lines(_ part: some StringProtocol) -> [String] {
+        part.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+    // Skip the rest of a partly matched line and trivial lines such as `}`.
+    let next = lines(text[range.upperBound...]).dropFirst(oldText.hasSuffix("\n") ? 0 : 1).first { $0.count >= 6 }
+    guard let next, lines(newText).contains(next), !lines(oldText).contains(next) else { return nil }
+    return next
 }
 
 /// Shortens long output but keeps the start and the end.

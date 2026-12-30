@@ -200,3 +200,23 @@ func secretFilesAreBlocked(path: String) async throws {
     guard !terminal.isInteractive else { return }
     #expect(!Approver(terminal: terminal, reader: LineReader()).approve("x", preview: [], question: "Apply?"))
 }
+
+@Test func toolCallsAreLimitedPerRequest() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.py", "x")
+    for _ in 0..<Toolbox.maxCalls { #expect(await tools.readFile("a.py", startLine: nil) == "x") }
+    #expect(await tools.readFile("a.py", startLine: nil).contains("tool limit"))
+    await tools.beginRequest()
+    #expect(await tools.readFile("a.py", startLine: nil) == "x")
+}
+
+@Test func editThatWouldDuplicateCodeIsSentBack() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    let code = "def f(w, h):\n    return w * h\n\nprint(f(2, 3))\n"
+    try box.put("a.py", code)
+    #expect(await tools.editFile("a.py", oldText: "def f(w, h):", newText: "def area(w, h):\n    return w * h").contains("duplicate"))
+    #expect(ui.asked.withLock { $0.isEmpty })
+    #expect(box.get("a.py") == code)
+    // Adding a line before an unrelated one is still fine.
+    #expect(await tools.editFile("a.py", oldText: "def f(w, h):\n", newText: "def f(w, h):\n    print(w)\n") == "Edited.")
+}

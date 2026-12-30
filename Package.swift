@@ -7,6 +7,7 @@ let package = Package(
     targets: [
         .target(name: "SiriCore"),
         .executableTarget(name: "siri", dependencies: ["SiriCore"]),
+        .executableTarget(name: "siri-eval", dependencies: ["SiriCore"]),
         .testTarget(name: "SiriCoreTests", dependencies: ["SiriCore"]),
     ]
 )

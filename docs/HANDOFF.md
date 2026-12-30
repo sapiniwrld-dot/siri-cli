@@ -12,12 +12,23 @@
 - [x] 4. Read-only tools and `Workspace`
 - [x] 5. Approvals, edit, write, undo
 - [x] 6. `run_command`
-- [ ] 7. Context compaction and saved sessions
-- [ ] 8. README, install to `~/.local/bin/siri`, 10-task evaluation
+- [x] 7. Context compaction and saved sessions
+- [x] 8. README, install to `~/.local/bin/siri`, 10-task evaluation
 
 ## Next step
 
-Milestone 7: context compaction, `/context`, saved chats and `/resume`, as described in `docs/design.md`.
+Version 1 is complete. Not yet checked: that it answers with Wi-Fi off (the user does this).
+
+Ideas, only if the user asks: improve weak evaluation tasks, pick a public name and push to GitHub, add Apple's cloud model once the user has the entitlement.
+
+## Things learned while building
+
+- `siri-eval` is the way to judge any change to `Prompt.swift`. Results vary between runs, so run it at least twice. `SIRI_EVAL_ONLY=text` runs matching tasks only.
+- Known weak spots: "My project is called X" can trigger a file creation, general knowledge questions sometimes search the project, and multi-line renames are unreliable.
+- `needsTools` turns tools off for plain chat. Its errors should lean toward allowing tools. A version with more categories blocked real questions, so it was rejected.
+- The model can generate forever. Keep `maximumResponseTokens` and `Toolbox.maxCalls`.
+- The model ignored a summary placed in the instructions. As a conversation turn it works.
+- Signal handlers must not be defined in `main.swift`; they become main-actor isolated and crash.
 
 ## Spike findings (2026-12-29, M2 with 8 GB, macOS 27.3)
 

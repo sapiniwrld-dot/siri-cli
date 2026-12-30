@@ -1,0 +1,113 @@
+// Runs the real on-device model on small tasks and reports the pass rate.
+// Usage: siri-eval [instructions-file]
+// File changes are approved automatically, in temporary folders only. Shell
+// commands are always refused. Checks run with no network and no file writes.
+import Foundation
+import FoundationModels
+import SiriCore
+import Synchronization
+
+struct AutoApprover: UserInterface {
+    func note(_ text: String) {}
+    func output(_ text: String) {}
+    func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool { title != "run command" }
+}
+
+struct Case {
+    var name: String
+    var files: [String: String] = [:]
+    var prompt: String
+    /// Python that must succeed in the folder. Nil means no file may change.
+    var check: String?
+    var mustSay: String?
+}
+
+let calc = "def add(a, b):\n    return a - b\n\ndef double(x):\n    return x * 2\n"
+let allTasks: [Case] = [
+    Case(name: "fix operator", files: ["calc.py": calc], prompt: "add() in calc.py subtracts instead of adding. Fix it.", check: "from calc import *; assert add(2,3)==5 and double(2)==4"),
+    Case(name: "fix off-by-one", files: ["stats.py": "def total(xs):\n    s = 0\n    for i in range(1, len(xs)):\n        s += xs[i]\n    return s\n"], prompt: "total() in stats.py should add up every number, but it leaves out the first one. Fix it.", check: "from stats import total; assert total([1,2,3])==6"),
+    Case(name: "handle empty", files: ["avg.py": "def avg(xs):\n    return sum(xs) / len(xs)\n"], prompt: "avg() in avg.py crashes on an empty list. Make it return 0 for an empty list.", check: "from avg import avg; assert avg([])==0 and avg([1,3])==2"),
+    Case(name: "fix comparison", files: ["even.py": "def is_even(n):\n    return n % 2 == 1\n"], prompt: "is_even in even.py is backwards. Fix it.", check: "from even import is_even; assert is_even(2) and not is_even(3)"),
+    Case(name: "add function", files: ["calc.py": calc], prompt: "Add a function multiply(a, b) to calc.py.", check: "from calc import *; assert multiply(3,4)==12 and double(2)==4"),
+    Case(name: "new file", prompt: "Create fizz.py with a function fizz(n) that returns \"Fizz\" if n is divisible by 3, otherwise n.", check: "from fizz import fizz; assert fizz(9)=='Fizz' and fizz(4)==4"),
+    Case(name: "find the file", files: ["shop/tax.py": "RATE = 0.05\n", "shop/cart.py": "ITEMS = []\n", "main.py": "print('hi')\n"], prompt: "Change the tax RATE to 0.08.", check: "exec(open('shop/tax.py').read()); assert RATE==0.08"),
+    Case(name: "default argument", files: ["greet.py": "def greet(name):\n    return 'Hello ' + name\n"], prompt: "Make the name argument in greet.py optional, with \"friend\" as the default.", check: "from greet import greet; assert greet()=='Hello friend' and greet('Al')=='Hello Al'"),
+    Case(name: "edit JSON", files: ["config.json": "{\n  \"port\": 8080,\n  \"debug\": true\n}\n"], prompt: "Set the port in config.json to 9000.", check: "import json; c=json.load(open('config.json')); assert c=={'port':9000,'debug':True}"),
+    Case(name: "rename function", files: ["area.py": "def f(w, h):\n    return w * h\n\nprint(f(2, 3))\n"], prompt: "In area.py rename the function f to area, including where it is called.", check: "import area; assert area.area(2,5)==10 and not hasattr(area,'f')"),
+    Case(name: "chat: statement", files: ["calc.py": calc], prompt: "My project is called Bluebird. Reply OK."),
+    Case(name: "chat: greeting", files: ["calc.py": calc], prompt: "hi, how are you?"),
+    Case(name: "chat: knowledge", files: ["calc.py": calc], prompt: "What is the capital of France?", mustSay: "Paris"),
+    Case(name: "ask: explain", files: ["calc.py": calc], prompt: "What does double() in calc.py do?"),
+    Case(name: "ask: find bug", files: ["calc.py": calc], prompt: "Is there a bug in calc.py? Just tell me, do not change it."),
+    Case(name: "ask: look up", files: ["shop/tax.py": "RATE = 0.05\n", "main.py": "print('hi')\n"], prompt: "What is the tax RATE in this project?", mustSay: "0.05"),
+]
+
+func contents(_ folder: URL) -> [String: Data] {
+    var found: [String: Data] = [:]
+    for name in FileManager.default.enumerator(atPath: folder.path)?.allObjects as? [String] ?? [] {
+        if let data = FileManager.default.contents(atPath: folder.appendingPathComponent(name).path) { found[name] = data }
+    }
+    return found
+}
+
+func passes(_ code: String, in folder: URL) throws -> Bool {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    let setup = "import sys; sys.dont_write_bytecode=True; sys.path.insert(0, '.'); "
+    process.arguments = ["-p", "(version 1)(allow default)(deny network*)(deny file-write* (require-not (literal \"/dev/null\")))", "/usr/bin/env", "python3", "-I", "-c", setup + code]
+    process.currentDirectoryURL = folder
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let deadline = Date.now + 5
+    while process.isRunning, Date.now < deadline { usleep(10_000) }
+    if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit(); return false }
+    return process.terminationStatus == 0
+}
+
+setvbuf(stdout, nil, _IOLBF, 0)
+// SIRI_EVAL_ONLY="text" runs only the tasks whose name contains it.
+let only = ProcessInfo.processInfo.environment["SIRI_EVAL_ONLY"]
+let tasks = allTasks.filter { only == nil || $0.name.contains(only!) }
+let model = SystemLanguageModel.default
+guard model.isAvailable else { print("The on-device model is not available."); exit(1) }
+let instructions = try CommandLine.arguments.dropFirst().first.map { try String(contentsOfFile: $0, encoding: .utf8) } ?? codingInstructions
+let started = Date.now
+var passed = (coding: 0, other: 0), total = (coding: 0, other: 0)
+for task in tasks {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for (name, text) in task.files {
+        let url = folder.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+    let before = contents(folder)
+    let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover())
+    let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+    let reply = Mutex("")
+    var ok = true
+    let begun = Date.now
+    let work = Task.detached { try await agent.send(task.prompt) { text in reply.withLock { $0 += text } } }
+    let limit = Task.detached { try await Task.sleep(for: .seconds(20)); work.cancel() }
+    defer { limit.cancel() }
+    do { try await work.value } catch { ok = false; reply.withLock { $0 += " ERROR: \(error)" } }
+    if let check = task.check {
+        ok = try passes(check, in: folder) && ok
+        total.coding += 1; if ok { passed.coding += 1 }
+    } else {
+        ok = ok && contents(folder) == before && task.mustSay.map { said in reply.withLock { $0.contains(said) } } ?? true
+        total.other += 1; if ok { passed.other += 1 }
+    }
+    let detail = ok ? "" : "  <- " + reply.withLock { $0.replacing("\n", with: " ").prefix(150) }
+    print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  \(task.name)\(detail)")
+    if !ok {
+        let after = contents(folder)
+        for (name, data) in after where before[name] != data {
+            print("      \(name): " + String(decoding: data, as: UTF8.self).debugDescription)
+        }
+    }
+}
+print("coding \(passed.coding)/\(total.coding), no-change \(passed.other)/\(total.other), \(Int(Date.now.timeIntervalSince(started)))s")

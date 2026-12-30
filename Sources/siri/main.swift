@@ -5,6 +5,8 @@ import SiriCore
 let help = """
 /help   show this list
 /new    start a new chat
+/resume continue the last saved chat in this folder
+/context show how full the chat is
 /undo   revert the last file change (not command effects)
 /exit   quit
 Ctrl-C  stop the current reply, or quit at the prompt
@@ -30,17 +32,23 @@ guard let workspace = try? Workspace(root: folder) else {
     exit(1)
 }
 let toolbox = Toolbox(workspace: workspace, ui: Approver(terminal: terminal, reader: reader))
-let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions)
+let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions, contextSize: model.contextSize) {
+    try await model.tokenCount(for: $0)
+}
+let store = SessionStore()
+var sessionID = SessionStore.newID()
 
 let interrupts = Interrupts()
 
 func reply(to prompt: String) async -> Bool {
     await interrupts.run {
         do {
-            try await agent.send(prompt) { terminal.write($0) }
+            await toolbox.beginRequest()
+            try await agent.send(prompt, onCompact: { terminal.line("  shortening the chat to make room", .dim) }) { terminal.write($0) }
             terminal.line()
             return true
         } catch {
+            await toolbox.settle()
             terminal.line()
             terminal.error(Task.isCancelled ? "Stopped." : explain(error))
             return false
@@ -64,9 +72,25 @@ while true {
     case "/help": terminal.line(help)
     case "/new":
         await agent.reset()
+        sessionID = SessionStore.newID()
         terminal.line("New chat.", .dim)
+    case "/resume":
+        if let saved = store.latest(folder: workspace.root, excluding: sessionID) {
+            await agent.resume(saved.transcript)
+            sessionID = saved.id
+            terminal.line("Resumed the last chat.", .dim)
+        } else {
+            terminal.line("No other saved chat for this folder.", .dim)
+        }
+    case "/context":
+        do {
+            let (used, limit) = try await agent.usage()
+            terminal.line("\(used) of \(limit) tokens used (\(used * 100 / limit)%)", .dim)
+        } catch { terminal.error(explain(error)) }
     case "/undo": terminal.line(await toolbox.undo(), .dim)
     case _ where prompt.hasPrefix("/"): terminal.line("Unknown command. Try /help.")
-    default: _ = await reply(to: prompt)
+    default:
+        _ = await reply(to: prompt)
+        do { try store.save(await agent.transcript, id: sessionID, folder: workspace.root) } catch { terminal.error("This chat could not be saved.") }
     }
 }
