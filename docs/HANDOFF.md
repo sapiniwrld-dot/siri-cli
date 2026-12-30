@@ -8,7 +8,7 @@
 
 - [x] 1. Go/no-go spike
 - [x] 2. Repo and design
-- [ ] 3. Chat
+- [x] 3. Chat
 - [ ] 4. Read-only tools and `Workspace`
 - [ ] 5. Approvals, edit, write, undo
 - [ ] 6. `run_command`
@@ -17,7 +17,7 @@
 
 ## Next step
 
-Milestone 3: create `Package.swift` and the streaming chat described in `docs/design.md`.
+Milestones 4 and 5: `Workspace`, file tools, approvals and undo, as described in `docs/design.md`.
 
 ## Spike findings (2026-12-29, M2 with 8 GB, macOS 27.3)
 
