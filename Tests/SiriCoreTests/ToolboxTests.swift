@@ -1,0 +1,201 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import SiriCore
+
+final class FakeUI: UserInterface {
+    let answer: Bool
+    let onAsk: @Sendable () -> Void
+    let asked = Mutex<[String]>([])
+    let preview = Mutex<[PreviewLine]>([])
+    init(answer: Bool = true, onAsk: @escaping @Sendable () -> Void = {}) { self.answer = answer; self.onAsk = onAsk }
+    func note(_ text: String) {}
+    func approve(_ title: String, preview lines: [PreviewLine], question: String) -> Bool {
+        asked.withLock { $0.append(title) }
+        preview.withLock { $0 = lines }
+        onAsk()
+        return answer
+    }
+}
+
+/// A project folder next to an "outside" folder, removed after the test.
+final class Sandbox: Sendable {
+    let base: URL
+    var root: URL { base.appendingPathComponent("project") }
+    init() throws {
+        base = FileManager.default.temporaryDirectory.appendingPathComponent("siri-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("project"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("project-outside"), withIntermediateDirectories: true)
+        try "secret".write(to: base.appendingPathComponent("project-outside/secret.txt"), atomically: true, encoding: .utf8)
+    }
+    deinit { try? FileManager.default.removeItem(at: base) }
+    func put(_ name: String, _ text: String) throws {
+        let url = root.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+    func get(_ name: String) -> String? { (try? Data(contentsOf: root.appendingPathComponent(name))).map { String(decoding: $0, as: UTF8.self) } }
+    func link(_ name: String, to target: String) throws {
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(name).path, withDestinationPath: target)
+    }
+    func toolbox(_ ui: FakeUI = FakeUI()) throws -> Toolbox { Toolbox(workspace: try Workspace(root: root.path), ui: ui) }
+}
+
+@Test(arguments: ["../project-outside/secret.txt", "/etc/passwd", "~/.ssh/config", "a/../../project-outside/secret.txt", "missing/../../x", ""])
+func pathsOutsideAreRefused(path: String) async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    #expect(await tools.readFile(path, startLine: nil).hasPrefix("Error:"))
+    #expect(await tools.writeFile(path, content: "x").hasPrefix("Error:"))
+    #expect(ui.asked.withLock { $0.isEmpty })
+}
+
+@Test func siblingFolderWithSamePrefixIsOutside() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    let path = box.base.appendingPathComponent("project-outside/secret.txt").path
+    #expect(await tools.readFile(path, startLine: nil).contains("outside the project"))
+}
+
+@Test func symlinksCannotEscape() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.link("file", to: "../project-outside/secret.txt")
+    try box.link("folder", to: "../project-outside")
+    try box.link("dangling", to: "../project-outside/new.txt")
+    #expect(await tools.readFile("file", startLine: nil).contains("outside"))
+    #expect(await tools.writeFile("folder/new.txt", content: "x").contains("outside"))
+    #expect(await tools.writeFile("dangling", content: "x").hasPrefix("Error:"))
+    #expect(!FileManager.default.fileExists(atPath: box.base.appendingPathComponent("project-outside/new.txt").path))
+    #expect(await !tools.search("secret").contains("secret.txt"))
+}
+
+@Test(arguments: [".env", ".ENV", ".env.local", "sub/.env", "server.pem", "id_ed25519", ".git/hooks/pre-commit", ".ssh/config"])
+func secretFilesAreBlocked(path: String) async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put(path, "TOKEN=1")
+    #expect(await tools.readFile(path, startLine: nil).contains("blocked"))
+    #expect(await tools.writeFile(path, content: "x").contains("blocked"))
+    #expect(await !tools.search("TOKEN").contains("TOKEN="))
+}
+
+@Test func linkToSecretFileIsBlocked() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put(".env", "TOKEN=1")
+    try box.link("notes.txt", to: ".env")
+    #expect(await tools.readFile("notes.txt", startLine: nil).contains("blocked"))
+}
+
+@Test func envExampleIsReadable() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put(".env.example", "TOKEN=")
+    #expect(await tools.readFile(".env.example", startLine: nil) == "TOKEN=")
+}
+
+@Test func readsLongFilesInParts() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("long.txt", (1...2000).map { "line \($0)" }.joined(separator: "\n"))
+    let first = await tools.readFile("long.txt", startLine: nil)
+    let next = try #require(first.firstMatch(of: /startLine (\d+) for more/)?.1)
+    #expect(await tools.readFile("long.txt", startLine: Int(next)).hasPrefix("line \(next)\n"))
+    #expect(first.count < Toolbox.maxOutput + 200)
+    #expect(await tools.readFile("long.txt", startLine: 5000).contains("only 2000 lines"))
+}
+
+@Test func binaryFilesAndFoldersAreNotRead() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.bin", "x\0y")
+    #expect(await tools.readFile("a.bin", startLine: nil).contains("not a text file"))
+    #expect(await tools.readFile(".", startLine: nil).contains("not a file"))
+}
+
+@Test func listAndSearchFindFiles() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("b/two.py", "x = 1\nHello = 2\n")
+    try box.put("a.py", "pass\n")
+    try box.put("node_modules/dep.js", "hello")
+    #expect(await tools.listFiles(nil) == "a.py\nb/two.py")
+    #expect(await tools.search("hello") == "b/two.py:2: Hello = 2")
+}
+
+@Test func approvedEditIsAppliedAndUndone() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("a.py", "one\ntwo\nthree\n")
+    chmod(box.root.appendingPathComponent("a.py").path, 0o755)
+    #expect(await tools.editFile("a.py", oldText: "two", newText: "2") == "Edited.")
+    #expect(box.get("a.py") == "one\n2\nthree\n")
+    #expect(FileManager.default.isExecutableFile(atPath: box.root.appendingPathComponent("a.py").path))
+    #expect(ui.preview.withLock { $0.map(\.text) } == ["  1  one", "- 2  two", "+ 2  2", "  3  three"])
+    #expect(await tools.undo() == "Restored a.py.")
+    #expect(box.get("a.py") == "one\ntwo\nthree\n")
+    #expect(await tools.undo().contains("Nothing to undo"))
+}
+
+@Test func refusedChangesDoNothing() async throws {
+    let box = try Sandbox(), tools = try box.toolbox(FakeUI(answer: false))
+    try box.put("a.py", "one\n")
+    #expect(await tools.editFile("a.py", oldText: "one", newText: "1") == Toolbox.refusal)
+    #expect(await tools.writeFile("new.py", content: "x") == Toolbox.refusal)
+    #expect(box.get("a.py") == "one\n")
+    #expect(box.get("new.py") == nil)
+}
+
+@Test func unclearEditsAreRejectedBeforeAsking() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("a.py", "x\nx\n")
+    #expect(await tools.editFile("a.py", oldText: "x", newText: "y").contains("2 places"))
+    #expect(await tools.editFile("a.py", oldText: "z", newText: "y").contains("not found"))
+    #expect(await tools.editFile("a.py", oldText: "", newText: "y").contains("empty"))
+    #expect(await tools.editFile("a.py", oldText: "x", newText: "x").contains("same"))
+    #expect(ui.asked.withLock { $0.isEmpty })
+}
+
+@Test func fileChangedDuringApprovalIsLeftAlone() async throws {
+    let box = try Sandbox()
+    try box.put("a.py", "one\n")
+    let tools = try box.toolbox(FakeUI { try? box.put("a.py", "one\nmine\n") })
+    #expect(await tools.editFile("a.py", oldText: "one", newText: "1").contains("changed while waiting"))
+    #expect(box.get("a.py") == "one\nmine\n")
+}
+
+@Test func folderSwappedForLinkDuringApprovalIsCaught() async throws {
+    let box = try Sandbox()
+    try box.put("sub/keep.txt", "x")
+    let tools = try box.toolbox(FakeUI {
+        try? FileManager.default.removeItem(at: box.root.appendingPathComponent("sub"))
+        try? box.link("sub", to: "../project-outside")
+    })
+    #expect(await tools.writeFile("sub/new.txt", content: "x").contains("outside"))
+}
+
+@Test func undoKeepsLaterUserEdits() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    #expect(await tools.writeFile("dir/new.py", content: "a") == "Created.")
+    try box.put("dir/new.py", "mine")
+    #expect(await tools.undo().contains("left alone"))
+    #expect(box.get("dir/new.py") == "mine")
+}
+
+@Test func undoRemovesCreatedFile() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    _ = await tools.writeFile("new.py", content: "a")
+    #expect(await tools.undo() == "Removed new.py.")
+    #expect(box.get("new.py") == nil)
+}
+
+@Test func windowsLineBreaksSurviveEdits() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("w.txt", "a\r\nb\r\nc\r\n")
+    #expect(await tools.editFile("w.txt", oldText: "a\nb", newText: "a\nB") == "Edited.")
+    #expect(box.get("w.txt") == "a\r\nB\r\nc\r\n")
+    try box.put("mixed.txt", "a\r\nb\n")
+    #expect(await tools.editFile("mixed.txt", oldText: "a", newText: "A").contains("mixes"))
+}
+
+@Test func longPreviewSaysWhatIsHidden() {
+    let lines = diff(from: "", to: (1...250).map(String.init).joined(separator: "\n"))
+    #expect(lines.last?.text == "WARNING: 50 more lines not shown")
+}
+
+@Test func approverRefusesWithoutTerminal() {
+    let terminal = Terminal()
+    guard !terminal.isInteractive else { return }
+    #expect(!Approver(terminal: terminal, reader: LineReader()).approve("x", preview: [], question: "Apply?"))
+}

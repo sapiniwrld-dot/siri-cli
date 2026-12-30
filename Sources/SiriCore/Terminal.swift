@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Makes untrusted text safe to print: escapes control, bidirectional and
 /// zero-width characters so they cannot hide or rewrite what is on screen.
@@ -52,40 +53,45 @@ public struct Terminal: Sendable {
 }
 
 /// Reads lines from standard input. Polls, so a cancelled task stops waiting.
-public final class LineReader {
-    private var buffer: [UInt8] = []
-    private var ended = false
+public final class LineReader: Sendable {
+    private struct State {
+        var buffer: [UInt8] = []
+        var ended = false
+    }
+    private let state = Mutex(State())
 
     public init() {}
 
     /// Returns nil at end of input or when the current task is cancelled.
     public func readLine() -> String? {
-        while true {
-            if let newline = buffer.firstIndex(of: 0x0A) {
-                let line = String(decoding: buffer[..<newline], as: UTF8.self)
-                buffer.removeSubrange(...newline)
-                return line
-            }
-            if ended {
-                defer { buffer.removeAll() }
-                return buffer.isEmpty ? nil : String(decoding: buffer, as: UTF8.self)
-            }
-            if Task.isCancelled { return nil }
-            var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-            guard poll(&descriptor, 1, 100) > 0 else { continue }
-            var chunk = [UInt8](repeating: 0, count: 4096)
-            let count = read(STDIN_FILENO, &chunk, chunk.count)
-            if count > 0 {
-                buffer.append(contentsOf: chunk[..<count])
-            } else if count == 0 || errno != EINTR {
-                ended = true
+        state.withLock { state in
+            while true {
+                if let newline = state.buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: state.buffer[..<newline], as: UTF8.self)
+                    state.buffer.removeSubrange(...newline)
+                    return line
+                }
+                if state.ended {
+                    defer { state.buffer.removeAll() }
+                    return state.buffer.isEmpty ? nil : String(decoding: state.buffer, as: UTF8.self)
+                }
+                if Task.isCancelled { return nil }
+                var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                guard poll(&descriptor, 1, 100) > 0 else { continue }
+                var chunk = [UInt8](repeating: 0, count: 4096)
+                let count = read(STDIN_FILENO, &chunk, chunk.count)
+                if count > 0 {
+                    state.buffer.append(contentsOf: chunk[..<count])
+                } else if count == 0 || errno != EINTR {
+                    state.ended = true
+                }
             }
         }
     }
 
     /// Drops anything typed earlier, so it cannot answer a later question.
     public func discardPendingInput() {
-        buffer.removeAll()
+        state.withLock { $0.buffer.removeAll() }
         tcflush(STDIN_FILENO, TCIFLUSH)
     }
 }
