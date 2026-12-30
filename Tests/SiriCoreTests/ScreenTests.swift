@@ -59,7 +59,7 @@ private func press(_ keys: [Key], _ state: inout Screen.State, at time: Duration
     var state = Screen.State(theme: Theme(color: .none))
     let modes = modes()
     _ = press([.shiftTab], &state, modes)
-    #expect(modes.current == .auto)
+    #expect(modes.current == .edit)
 }
 
 @Test(arguments: [20, 34, 80, 200]) func bottomAreaFitsAnyWidth(columns: Int) {
@@ -71,7 +71,7 @@ private func press(_ keys: [Key], _ state: inout Screen.State, at time: Duration
     for mode in Mode.allCases {
         let area = Screen.area(state, mode: mode)
         #expect(area.lines.allSatisfy { $0.width <= columns && width($0.ansi) == $0.width })
-        #expect(area.lines.count <= 10)
+        #expect(area.lines.count <= 11)
         #expect(area.lines[area.row].ansi.hasPrefix("│") && area.column < columns)
     }
 }
@@ -82,4 +82,11 @@ private func press(_ keys: [Key], _ state: inout Screen.State, at time: Duration
     #expect(color.symbol(rows: 7).contains { $0.ansi.contains("38;2") })
     #expect(mono.text("+ x", .green).ansi.contains("[32m"))
     #expect(mono.symbol(rows: 7).allSatisfy { $0.width == 14 })
+}
+
+@Test func wavesMoveAndKeepTheirSize() {
+    let theme = Theme(color: .none)
+    let first = theme.waves(columns: 12, time: 0), later = theme.waves(columns: 12, time: 0.4)
+    #expect(first != later)
+    #expect((first + later).allSatisfy { $0.width == 12 })
 }

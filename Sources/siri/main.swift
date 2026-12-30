@@ -1,14 +1,17 @@
 import Foundation
 import FoundationModels
 import SiriCore
+import Synchronization
 
 let help = """
-/plan, /edit, /auto   switch mode (or press Shift-Tab)
+/plan, /manual, /edit, /auto   switch mode (or press Shift-Tab)
 /new       start a new chat
 /resume    continue the last saved chat in this folder
 /memory    list what is remembered
 /remember <text>   remember something everywhere
 /forget <number>   remove a memory
+/test      run the project's tests
+/test <command>   choose the test command, or /test off
 /undo      revert the last file change (not command effects)
 /context   show how full the chat is
 /look color, /look mono   colorful, or black and white
@@ -106,6 +109,10 @@ if !arguments.isEmpty {
     exit(await reply(to: arguments.joined(separator: " ")) ? 0 : 1)
 }
 
+// A command the user chose is trusted. One that was found is asked about first.
+let chosenTests = settings.tests?[workspace.root]
+await toolbox.setTestCommand(chosenTests.map { $0.isEmpty ? nil : $0 } ?? detectTestCommand(in: workspace.root), trusted: chosenTests?.isEmpty == false)
+
 let store = SessionStore()
 var sessionID = SessionStore.newID()
 var memory: MemoryStore?
@@ -122,6 +129,57 @@ var memory: MemoryStore?
         say((lesson.replaces.map { "Updated: \($0.text) → " } ?? "Remembered: ") + lesson.text + place, .dim)
         await recallMemories()
     } catch { say("\(error)", .yellow) }
+}
+
+var offersTests = true
+
+/// After a change: run the tests, and let the model fix failures, 3 tries at most.
+@MainActor func testChanges() async {
+    guard chatView, offersTests, await !toolbox.changed.isEmpty, await toolbox.testCommand != nil else { return }
+    for attempt in 1...3 {
+        screen.setActivity("Running the tests")
+        guard let (passed, output) = await runTests() else {
+            offersTests = false
+            say("Tests will not be offered again in this chat. Use /test to run them.", .dim)
+            return
+        }
+        if passed { say("✓ Tests passed", .green); return }
+        guard attempt < 3 else { break }
+        say("✗ Tests failed. Looking for a fix (try \(attempt) of 2)", .yellow)
+        screen.setActivity("Fixing the tests")
+        guard await reply(to: testFailureRequest(output)), await !toolbox.changed.isEmpty else { break }
+    }
+    say("The tests still fail. /undo reverts the last change.", .yellow)
+}
+
+func runTests() async -> (passed: Bool, output: String)? {
+    let result = Mutex<(passed: Bool, output: String)?>(nil)
+    _ = await interrupts.run {
+        await toolbox.beginRequest()
+        let outcome = await toolbox.runTests()
+        result.withLock { $0 = outcome }
+        return outcome != nil
+    }
+    return result.withLock { $0 }
+}
+
+@MainActor func handleTest(_ prompt: String) async {
+    let choice = prompt.dropFirst(5).trimmingCharacters(in: .whitespaces)
+    if choice.isEmpty {
+        guard let command = await toolbox.testCommand else {
+            say("No test command found. Set one with /test followed by the command.")
+            return
+        }
+        if chatView { screen.setActivity("Running \(command)") }
+        if let (passed, _) = await runTests() { say(passed ? "✓ Tests passed" : "✗ Tests failed", passed ? .green : .yellow) }
+        return
+    }
+    let command = choice == "off" ? nil : choice
+    settings.tests = (settings.tests ?? [:]).merging([workspace.root: command ?? ""]) { $1 }
+    await toolbox.setTestCommand(command, trusted: command != nil)
+    offersTests = command != nil
+    do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
+    say(command.map { "Test command: \($0)" } ?? "Tests are off for this project.", .dim)
 }
 
 @MainActor func handleMemory(_ prompt: String) async {
@@ -152,20 +210,22 @@ var memory: MemoryStore?
     switch prompt {
     case "/exit", "/quit": exit(0)
     case "/help": say(help)
-    case "/plan", "/edit", "/auto":
+    case "/plan", "/manual", "/edit", "/auto":
         let mode = Mode(rawValue: String(prompt.dropFirst()))!
         if modes.set(mode) {
             say(mode.title + " is on.", .dim)
         } else {
-            say("Auto mode is off in your home folder. Start siri inside a project to use it.", .yellow)
+            say("\(mode.title) is off in your home folder. Start siri inside a project to use it.", .yellow)
         }
     case "/new":
         await agent.reset()
+        await toolbox.beginChat()
         sessionID = SessionStore.newID()
         say("New chat.", .dim)
     case "/resume":
         if let saved = store.latest(folder: workspace.root, excluding: sessionID) {
             await agent.resume(saved.transcript)
+            await toolbox.beginChat()
             sessionID = saved.id
             say("Resumed the last chat.", .dim)
         } else {
@@ -182,11 +242,15 @@ var memory: MemoryStore?
         if chatView { screen.setLook(settings.look, subtitle: subtitle) }
         do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
     case _ where prompt == "/memory" || prompt.hasPrefix("/remember ") || prompt.hasPrefix("/forget"): await handleMemory(prompt)
+    case _ where prompt == "/test" || prompt.hasPrefix("/test "): await handleTest(prompt)
     case "/undo": say(await toolbox.undo(), .dim)
     case _ where prompt.hasPrefix("/") && !prompt.dropFirst().contains("/"): say("Unknown command. Try /help.")
     default:
         if chatView { screen.setActivity("Thinking") }
-        if await reply(to: prompt) { await learn(from: prompt) }
+        if await reply(to: prompt) {
+            await testChanges()
+            await learn(from: prompt)
+        }
         do { try store.save(await agent.transcript, id: sessionID, folder: workspace.root) } catch { say("This chat could not be saved.", .yellow) }
     }
     await showUsage()

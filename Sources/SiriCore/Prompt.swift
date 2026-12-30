@@ -10,6 +10,11 @@ If the user asks you to change, fix or create something: 1. call read_file. 2. c
 Use run_command only to run or test something. Reply in plain text.
 """
 
+/// Asks for a fix after the tests failed. The end of the output matters most.
+public func testFailureRequest(_ output: String) -> String {
+    "The project's tests failed after your change. Read the file, find the cause and fix it with edit_file. Do not change the tests.\n\nTest output:\n" + output.suffix(2_000)
+}
+
 /// For `siri --ask`, which the real Siri can read aloud through a shortcut.
 public let spokenInstructions = """
 You answer questions that will be read aloud. Reply in one to three short sentences of plain text, with no lists, code or symbols. You cannot see files, the web or the current time; say so if the question needs them.

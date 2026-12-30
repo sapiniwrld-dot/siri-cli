@@ -76,6 +76,28 @@ struct Theme: Sendable {
         return glow(frame, span: 1, phase: phase)
     }
 
+    /// Two crossing waves that flow while the model works. Drawn with braille
+    /// dots, 8 dots high over two rows, and calm at both ends.
+    func waves(columns: Int, time: Double) -> [Line] {
+        let width = columns * 2, middle = 3.5
+        let bits = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]]
+        var dots = Array(repeating: Array(repeating: 0, count: columns), count: 2)
+        for x in 0..<width {
+            let place = Double(x) / Double(width - 1)
+            let calm = pow(sin(place * .pi), 1.3), swell = 0.7 + 0.3 * sin(time * 2.1)
+            for (waves, speed, offset) in [(1.6, 6.0, 0.0), (2.3, -4.5, 1.9)] {
+                let y = middle + 3.4 * calm * swell * sin(place * waves * 2 * .pi + time * speed + offset)
+                let row = min(7, max(0, Int(y.rounded())))
+                dots[row / 4][x / 2] |= bits[row % 4][x % 2]
+            }
+        }
+        return dots.map { row in
+            row.enumerated().reduce(Line.empty) { line, cell in
+                line + (cell.element == 0 ? text(" ") : glow(String(Unicode.Scalar(0x2800 + cell.element)!), from: cell.offset, span: columns, phase: time * 0.25))
+            }
+        }
+    }
+
     /// The large symbol: a ring with a wave across it, drawn with braille dots.
     /// Each character holds 2 by 4 dots, which keeps the thin lines smooth.
     func symbol(rows: Int) -> [Line] {

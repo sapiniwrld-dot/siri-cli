@@ -12,6 +12,15 @@ public actor Toolbox {
     let ui: any UserInterface
     let modes: ModeSwitch
     private var calls = 0
+    /// Files the model has seen in this chat, with the content it saw.
+    private var seen: [URL: Data] = [:]
+    /// How often a change to a file was sent back for broken syntax.
+    private var rejected: [URL: Int] = [:]
+    /// Files changed since the current request began.
+    public private(set) var changed: Set<String> = []
+    /// The project's test command, and whether the user has agreed to it.
+    public private(set) var testCommand: String?
+    var trustsTests = false
 
     public init(workspace: Workspace, ui: any UserInterface, modes: ModeSwitch? = nil) {
         self.workspace = workspace
@@ -20,7 +29,26 @@ public actor Toolbox {
     }
 
     /// Call before each user request: resets the tool-call limit.
-    public func beginRequest() { calls = 0 }
+    public func beginRequest() {
+        calls = 0
+        changed = []
+        rejected = [:]
+    }
+
+    public func setTestCommand(_ command: String?, trusted: Bool) {
+        testCommand = command
+        trustsTests = trusted
+    }
+
+    /// Runs the project's tests. Nil when the user said no.
+    public func runTests() -> (passed: Bool, output: String)? {
+        guard let testCommand, modes.current != .plan else { return nil }
+        let result = runCommand(testCommand, timeout: 180)
+        return result == Self.refusal || result.hasPrefix("[stopped by the user") ? nil : (result.hasPrefix("[exit code 0]"), result)
+    }
+
+    /// Call when the chat starts over, since the model no longer knows the files.
+    public func beginChat() { seen = [:] }
 
     /// Returns once any tool call in progress has finished.
     public func settle() {}
@@ -52,7 +80,9 @@ public actor Toolbox {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
             ui.note("Reading \(name)")
-            let text = try workspace.text(workspace.data(at: url), name: name).replacingOccurrences(of: "\r\n", with: "\n")
+            let data = try workspace.data(at: url)
+            let text = try workspace.text(data, name: name).replacingOccurrences(of: "\r\n", with: "\n")
+            seen[url] = data
             if text.isEmpty { return "[\(name) is empty]" }
             var lines = text.components(separatedBy: "\n")
             if lines.last == "" { lines.removeLast() }
@@ -97,6 +127,7 @@ public actor Toolbox {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
             let before = try workspace.data(at: url)
+            try requireSeen(url, before)
             let raw = try workspace.text(before, name: name)
             // Work with plain line breaks, then restore Windows ones.
             let windows = raw.contains("\r\n")
@@ -126,25 +157,48 @@ public actor Toolbox {
             let name = workspace.relative(url)
             var info = stat()
             let before = lstat(url.path, &info) == 0 ? try workspace.data(at: url) : nil
+            if let before { try requireSeen(url, before) }
             let old = try before.map { try workspace.text($0, name: name) } ?? ""
             guard before == nil || old != content else { throw ToolError("\(name) already has this content.") }
             return try save(content, to: url, path: path, before: before, title: "\(before == nil ? "create" : "replace") \(name)", preview: diff(from: old, to: content))
         }
     }
 
+    /// Editing from memory or a guess is the main cause of wrong edits.
+    private func requireSeen(_ url: URL, _ data: Data) throws {
+        guard let known = seen[url] else { throw ToolError("Call read_file on \(workspace.relative(url)) first, then edit it.") }
+        guard known == data else { throw ToolError("\(workspace.relative(url)) changed since you read it. Call read_file again.") }
+    }
+
     private func save(_ content: String, to url: URL, path: String, before: Data?, title: String, preview: [PreviewLine]) throws -> String {
         let data = Data(content.utf8)
         guard data.count <= Workspace.maxFileSize else { throw ToolError("The new content is too large.") }
-        switch modes.current {
-        case .plan: return Self.planOnly
-        case .edit: guard ui.approve(title, preview: preview, question: "Apply this change?") else { return Self.refusal }
-        case .auto: ui.show(title, preview: preview)
+        if modes.current == .plan { return Self.planOnly }
+        // Send broken code back to the model. After two tries the user decides.
+        var preview = preview, broken = false
+        let name = workspace.relative(url)
+        let old = before.flatMap { String(data: $0, encoding: .utf8) }
+        if let problem = syntaxProblem(in: content, name: name), old.map({ syntaxProblem(in: $0, name: name) == nil }) ?? true {
+            rejected[url, default: 0] += 1
+            guard rejected[url]! > 2 else {
+                ui.note("Found a syntax error in the change, trying again")
+                throw ToolError("This change was not applied because \(name) would have a syntax error: \(problem)\nCall the tool again with correct text.")
+            }
+            broken = true
+            preview.append(PreviewLine(text: "WARNING: this change has a syntax error: \(problem.replacing("\n", with: " "))", style: .yellow))
+        }
+        if modes.current.appliesChanges, !broken {
+            ui.show(title, preview: preview)
+        } else {
+            guard ui.approve(title, preview: preview, question: "Apply this change?") else { return Self.refusal }
         }
         // The file or a link may have changed while the question was open.
         guard try workspace.resolve(path) == url, (try? Data(contentsOf: url)) == before else {
             throw ToolError("\(workspace.relative(url)) changed while waiting for approval. Read it again.")
         }
         try workspace.write(data, to: url, replacing: before)
+        seen[url] = data
+        changed.insert(name)
         return before == nil ? "Created." : "Edited."
     }
 }

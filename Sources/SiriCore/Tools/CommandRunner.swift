@@ -9,7 +9,7 @@ struct CommandResult {
 
 /// Runs a shell command in its own process group, so that a timeout or
 /// Ctrl-C stops the command and what it started.
-func runShell(_ command: String, in folder: String, timeout: TimeInterval) throws -> CommandResult {
+func runShell(_ command: String, in folder: String, timeout: TimeInterval, profile: String? = nil) throws -> CommandResult {
     var pipeEnds: [Int32] = [0, 0]
     guard pipe(&pipeEnds) == 0 else { throw ToolError("Cannot run commands right now.") }
     defer { close(pipeEnds[0]) }
@@ -33,10 +33,10 @@ func runShell(_ command: String, in folder: String, timeout: TimeInterval) throw
     posix_spawnattr_setpgroup(&attributes, 0)
     posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_CLOEXEC_DEFAULT))
 
-    var arguments: [UnsafeMutablePointer<CChar>?] = ["/bin/zsh", "-c", command].map { strdup($0) } + [nil]
+    var arguments: [UnsafeMutablePointer<CChar>?] = ((profile.map { ["/usr/bin/sandbox-exec", "-p", $0] } ?? []) + ["/bin/zsh", profile == nil ? "-c" : "-fc", command]).map { strdup($0) } + [nil]
     defer { arguments.forEach { free($0) } }
     var pid: pid_t = 0
-    let status = posix_spawn(&pid, "/bin/zsh", &actions, &attributes, &arguments, environ)
+    let status = posix_spawn(&pid, arguments[0], &actions, &attributes, &arguments, environ)
     close(pipeEnds[1])
     guard status == 0 else { throw ToolError("Cannot start the command.") }
 
@@ -89,8 +89,16 @@ extension Toolbox {
             guard modes.current != .plan else { return Self.planOnly }
             let preview = command.components(separatedBy: "\n").map { PreviewLine(text: "$ " + $0, style: nil) }
                 + [PreviewLine(text: "Runs with your full user permissions, not limited to this folder. /undo cannot reverse it.", style: .yellow)]
-            guard ui.approve("run command", preview: preview, question: "Run this command?") else { return Self.refusal }
-            let result = try runShell(command, in: workspace.root, timeout: timeout)
+            // `swift` seals itself off and cannot run inside another seal, so it asks.
+            let isTest = command == testCommand
+            let sealed = modes.current == .auto && !command.hasPrefix("swift ") && (isHarmless(command) || isTest && trustsTests)
+            if sealed {
+                ui.note("Running \(command)")
+            } else {
+                guard ui.approve("run command", preview: preview, question: "Run this command?") else { return Self.refusal }
+                if isTest { trustsTests = true }
+            }
+            let result = try runShell(command, in: workspace.root, timeout: timeout, profile: sealed ? sealedProfile(root: workspace.root) : nil)
             let ending = switch result.end {
             case .exited(let code): "exit code \(code)"
             case .signalled(let signal): "stopped by signal \(signal)"

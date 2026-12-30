@@ -196,8 +196,10 @@ public final class Screen: Sendable {
             let armed = isArmed(question, lastKey: state.lastKey, now: now)
             lines.append(theme.text("  " + question.text, .bold) + theme.text(armed ? "  y / N" : "  …", armed ? .yellow : .dim))
         } else if let activity = state.activity {
-            lines.append(theme.text("  ") + theme.orb(phase: state.phase, busy: true) + theme.text(" ")
-                + theme.glow(fit(sanitize(activity), columns - 6), span: 40, phase: state.phase))
+            let waves = theme.waves(columns: 12, time: state.phase * 8)
+            lines.append(theme.text("  ") + waves[0])
+            lines.append(theme.text("  ") + waves[1] + theme.text("  ")
+                + theme.glow(fit(sanitize(activity), columns - 18), span: 40, phase: state.phase))
         } else {
             lines.append(.empty)
         }
@@ -228,8 +230,9 @@ public final class Screen: Sendable {
     private static func placeholder(_ mode: Mode) -> String {
         switch mode {
         case .plan: "Describe what to plan"
-        case .edit: "Ask anything"
-        case .auto: "Ask anything. File changes apply at once"
+        case .manual: "Ask anything"
+        case .edit: "Ask anything. File changes apply at once"
+        case .auto: "Ask anything. File changes and tests run by themselves"
         }
     }
 
@@ -239,7 +242,7 @@ public final class Screen: Sendable {
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
             var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&descriptor, 1, 80)
+            let ready = poll(&descriptor, 1, state.withLock { $0.activity != nil } ? 45 : 80)
             var events: [Event] = []
             if ready > 0 {
                 let count = read(STDIN_FILENO, &chunk, chunk.count)
@@ -260,7 +263,7 @@ public final class Screen: Sendable {
                     let keys = state.decoder.flush()
                     for key in keys { if let event = Self.apply(key, to: &state, modes: modes) { events.append(event) } }
                     let busy = state.activity != nil || state.question != nil
-                    if busy { state.phase += 0.025 }
+                    if busy { state.phase += 0.0065 }
                     if busy || !keys.isEmpty || old != (state.columns, state.rows) { redraw(&state) }
                 }
             }

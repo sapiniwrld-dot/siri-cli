@@ -41,7 +41,7 @@ final class Sandbox: Sendable {
     func link(_ name: String, to target: String) throws {
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(name).path, withDestinationPath: target)
     }
-    func toolbox(_ ui: FakeUI = FakeUI(), mode: Mode = .edit) throws -> Toolbox {
+    func toolbox(_ ui: FakeUI = FakeUI(), mode: Mode = .manual) throws -> Toolbox {
         let workspace = try Workspace(root: root.path)
         let modes = ModeSwitch(root: workspace.root)
         modes.set(mode)
@@ -127,6 +127,7 @@ func secretFilesAreBlocked(path: String) async throws {
     let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
     try box.put("a.py", "one\ntwo\nthree\n")
     chmod(box.root.appendingPathComponent("a.py").path, 0o755)
+    _ = await tools.readFile("a.py", startLine: nil)
     #expect(await tools.editFile("a.py", oldText: "two", newText: "2") == "Edited.")
     #expect(box.get("a.py") == "one\n2\nthree\n")
     #expect(FileManager.default.isExecutableFile(atPath: box.root.appendingPathComponent("a.py").path))
@@ -139,6 +140,7 @@ func secretFilesAreBlocked(path: String) async throws {
 @Test func refusedChangesDoNothing() async throws {
     let box = try Sandbox(), tools = try box.toolbox(FakeUI(answer: false))
     try box.put("a.py", "one\n")
+    _ = await tools.readFile("a.py", startLine: nil)
     #expect(await tools.editFile("a.py", oldText: "one", newText: "1") == Toolbox.refusal)
     #expect(await tools.writeFile("new.py", content: "x") == Toolbox.refusal)
     #expect(box.get("a.py") == "one\n")
@@ -148,6 +150,7 @@ func secretFilesAreBlocked(path: String) async throws {
 @Test func unclearEditsAreRejectedBeforeAsking() async throws {
     let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
     try box.put("a.py", "x\nx\n")
+    _ = await tools.readFile("a.py", startLine: nil)
     #expect(await tools.editFile("a.py", oldText: "x", newText: "y").contains("2 places"))
     #expect(await tools.editFile("a.py", oldText: "z", newText: "y").contains("not found"))
     #expect(await tools.editFile("a.py", oldText: "", newText: "y").contains("empty"))
@@ -159,6 +162,7 @@ func secretFilesAreBlocked(path: String) async throws {
     let box = try Sandbox()
     try box.put("a.py", "one\n")
     let tools = try box.toolbox(FakeUI { try? box.put("a.py", "one\nmine\n") })
+    _ = await tools.readFile("a.py", startLine: nil)
     #expect(await tools.editFile("a.py", oldText: "one", newText: "1").contains("changed while waiting"))
     #expect(box.get("a.py") == "one\nmine\n")
 }
@@ -191,9 +195,11 @@ func secretFilesAreBlocked(path: String) async throws {
 @Test func windowsLineBreaksSurviveEdits() async throws {
     let box = try Sandbox(), tools = try box.toolbox()
     try box.put("w.txt", "a\r\nb\r\nc\r\n")
+    _ = await tools.readFile("w.txt", startLine: nil)
     #expect(await tools.editFile("w.txt", oldText: "a\nb", newText: "a\nB") == "Edited.")
     #expect(box.get("w.txt") == "a\r\nB\r\nc\r\n")
     try box.put("mixed.txt", "a\r\nb\n")
+    _ = await tools.readFile("mixed.txt", startLine: nil)
     #expect(await tools.editFile("mixed.txt", oldText: "a", newText: "A").contains("mixes"))
 }
 
@@ -221,9 +227,63 @@ func secretFilesAreBlocked(path: String) async throws {
     let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
     let code = "def f(w, h):\n    return w * h\n\nprint(f(2, 3))\n"
     try box.put("a.py", code)
+    _ = await tools.readFile("a.py", startLine: nil)
     #expect(await tools.editFile("a.py", oldText: "def f(w, h):", newText: "def area(w, h):\n    return w * h").contains("duplicate"))
     #expect(ui.asked.withLock { $0.isEmpty })
     #expect(box.get("a.py") == code)
     // Adding a line before an unrelated one is still fine.
     #expect(await tools.editFile("a.py", oldText: "def f(w, h):\n", newText: "def f(w, h):\n    print(w)\n") == "Edited.")
+}
+
+@Test func filesMustBeReadBeforeEditing() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("a.txt", "one\n")
+    #expect(await tools.editFile("a.txt", oldText: "one", newText: "1").contains("read_file"))
+    #expect(await tools.writeFile("a.txt", content: "x").contains("read_file"))
+    _ = await tools.readFile("a.txt", startLine: nil)
+    try box.put("a.txt", "one\ntwo\n")
+    #expect(await tools.editFile("a.txt", oldText: "one", newText: "1").contains("changed since"))
+    _ = await tools.readFile("a.txt", startLine: nil)
+    #expect(await tools.editFile("a.txt", oldText: "one", newText: "1") == "Edited.")
+    #expect(await tools.editFile("a.txt", oldText: "two", newText: "2") == "Edited.") // its own edit counts as seen
+    await tools.beginChat()
+    #expect(await tools.editFile("a.txt", oldText: "2", newText: "3").contains("read_file"))
+}
+
+@Test func brokenCodeGoesBackThenTheUserDecides() async throws {
+    let box = try Sandbox(), ui = FakeUI(answer: false), tools = try box.toolbox(ui, mode: .auto)
+    let good = "def greet(name):\n    return name\n"
+    try box.put("g.py", good)
+    _ = await tools.readFile("g.py", startLine: nil)
+    for _ in 0..<2 {
+        #expect(await tools.editFile("g.py", oldText: "def greet(name):", newText: "def greet(name=").contains("syntax error"))
+    }
+    #expect(ui.asked.withLock { $0.isEmpty })
+    // Third time: asks even in Auto mode, with a warning.
+    #expect(await tools.editFile("g.py", oldText: "def greet(name):", newText: "def greet(name=") == Toolbox.refusal)
+    #expect(ui.preview.withLock { $0.last?.text.contains("syntax error") } == true)
+    #expect(box.get("g.py") == good)
+    #expect(await tools.changed.isEmpty)
+}
+
+@Test func alreadyBrokenFilesCanStillBeEdited() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.json", "{ // note\n \"port\": 1 }")
+    _ = await tools.readFile("a.json", startLine: nil)
+    #expect(await tools.editFile("a.json", oldText: "1", newText: "2") == "Edited.")
+    #expect(await tools.changed == ["a.json"])
+}
+
+@Test(arguments: [("a.py", "x = 1\n", "x = = 1\n"), ("a.json", "[1]", "[1"), ("a.swift", "let x = 1\n", "let = {\n"), ("a.sh", "if true; then echo; fi\n", "if true; then\n")])
+func syntaxIsChecked(name: String, good: String, bad: String) {
+    #expect(syntaxProblem(in: good, name: name) == nil)
+    #expect(syntaxProblem(in: bad, name: name) != nil)
+}
+
+@Test func syntaxCheckNeverRunsTheCode() throws {
+    let marker = FileManager.default.temporaryDirectory.appendingPathComponent("siri-ran-\(UUID().uuidString)")
+    #expect(syntaxProblem(in: "open('\(marker.path)', 'w')\n", name: "a.py") == nil)
+    #expect(syntaxProblem(in: "touch '\(marker.path)'\n", name: "a.sh") == nil)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    #expect(syntaxProblem(in: "anything", name: "a.txt") == nil)
 }
