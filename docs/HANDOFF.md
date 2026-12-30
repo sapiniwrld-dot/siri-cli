@@ -24,6 +24,9 @@ Version 3 so far:
 
 ## Next steps
 
+0. **In progress, experimental.** Plan-then-do from `docs/design-v4.md`: `Plan.swift`, `PlanTests.swift`, `/plan <request>`, `/steps` and `/go` in `main.swift`, "planning" cases in `siri-eval`, and exact text in the "not found" error of `edit_file`. All unit tests pass. Not decided: whether planning helps. First wording 7 of 10 with a plan against 5 of 10 directly; telling the planner to mention imports made it invent steps, 4 of 10 against 6 of 10. That hint now sits in the step request, and this third wording still needs two or three runs of `SIRI_EVAL_ONLY=planning`. Keep the feature only if it beats direct requests. `/go` has not completed a full plan live yet.
+   The user also wants it to program games with believable physics, and to look things up when it is stuck. Not designed yet. Looking things up online needs the user's decision, because the app now works offline and says so.
+
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
 3. Done 2026-12-30. Eight explanation cases in `siri-eval`, three times each: 19 of 48 before, 44 of 48 after. Much of the gain is that it now ends with an offer it can carry out. Still weak: after a rename it often offers to update a call that the change already updated, which the checks do not count.

@@ -269,6 +269,54 @@ if only.map({ "test loop".contains($0) }) ?? true {
     }
     print("test loop \(right)/\(loops.count)")
 }
+// Requests with several parts, sent directly and through a plan.
+if only.map({ "planning".contains($0) }) ?? true {
+    let bigTasks: [Case] = [
+        Case(name: "four functions", files: ["calc.py": calc], prompt: "In calc.py, fix add(), which subtracts. Also add multiply(a, b), and add divide(a, b), which returns None when b is 0.", check: "from calc import *; assert add(2,3)==5 and double(2)==4 and multiply(3,4)==12 and divide(6,3)==2 and divide(1,0) is None"),
+        Case(name: "two files", files: ["shop/tax.py": "RATE = 0.05\n", "shop/cart.py": "from tax import RATE\n\ndef total(price):\n    return price * (1 + RATE)\n"], prompt: "Rename RATE to TAX_RATE in shop/tax.py and shop/cart.py, and set it to 0.5.", check: "sys.path.insert(0, 'shop'); import tax, cart; assert tax.TAX_RATE==0.5 and not hasattr(tax,'RATE') and cart.total(100)==150"),
+        Case(name: "new module", files: ["main.py": "def start():\n    return 'hi'\n"], prompt: "Create greet.py with a function greet(name) that returns 'Hello ' + name. Then make start() in main.py return greet('Sam').", check: "from main import start; from greet import greet; assert greet('Al')=='Hello Al' and start()=='Hello Sam'"),
+        Case(name: "empty lists", files: ["stats.py": "def average(xs):\n    return sum(xs) / len(xs)\n\ndef largest(xs):\n    return max(xs)\n"], prompt: "In stats.py, make average and largest return 0 for an empty list, and add smallest(xs), which also returns 0 for an empty list.", check: "from stats import *; assert average([])==0 and largest([])==0 and smallest([])==0 and average([1,3])==2 and largest([1,3])==3 and smallest([1,3])==1"),
+        Case(name: "code and settings", files: ["config.json": "{\n  \"port\": 8080\n}\n", "app.py": "def port(value=None):\n    return value or 8080\n"], prompt: "Change the port to 9000 in config.json and in app.py, and add \"host\": \"localhost\" to config.json.", check: "import json; from app import port; c=json.load(open('config.json')); assert c=={'port':9000,'host':'localhost'} and port()==9000 and port(5)==5"),
+    ]
+    var scores = [0, 0]
+    for task in bigTasks {
+        for planned in [false, true] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            for (name, text) in task.files {
+                let url = folder.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url)
+            }
+            let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
+            let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+            func ask(_ prompt: String) async {
+                await toolbox.beginRequest(mayRemove: asksToRemove(task.prompt))
+                let work = Task.detached { try await agent.send(prompt) { _ in } }
+                let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
+                if let error = await work.result.failure { print("      planning: \(error)") }
+                limit.cancel()
+                if trace { print(lastTurn(of: await agent.transcript)) }
+            }
+            let begun = Date.now
+            var steps: [String] = []
+            if planned {
+                if var plan = try? await makePlan(for: task.prompt, facts: toolbox.projectFacts(for: task.prompt), model: model) {
+                    steps = plan.steps.map(\.text)
+                    while let index = plan.next {
+                        await ask(plan.request(for: index))
+                        plan.steps[index].done = true
+                    }
+                }
+            } else { await ask(task.prompt) }
+            let ok = try passes(task.check!, in: folder)
+            if ok { scores[planned ? 1 : 0] += 1 }
+            print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  \(planned ? "planned" : "direct"): \(task.name)" + steps.map { "\n      step: \($0)" }.joined())
+            if !ok { for name in task.files.keys.sorted() + ["greet.py"] { if let text = try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) { print("      \(name): \(text.debugDescription)") } } }
+        }
+    }
+    print("planning: \(scores[1])/\(bigTasks.count) with a plan, \(scores[0])/\(bigTasks.count) directly")
+}
 // What the app says after a change must be true. Each explanation is asked three times.
 if only.map({ "talk".contains($0) }) ?? true {
     struct Talk { var name, request, change: String; var news: [String] = []; var must: String; var mustNot = "(?!)" }

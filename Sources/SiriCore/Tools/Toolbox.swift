@@ -196,6 +196,9 @@ public actor Toolbox {
             guard oldText != newText else { throw ToolError("oldText and newText are the same, so nothing would change. \(name) already contains this text. If something is wrong, newText must be different code.") }
             let count = text.components(separatedBy: oldText).count - 1
             guard count > 0 else {
+                if let exact = sameExceptSpacing(oldText, in: text) {
+                    throw ToolError("oldText was not found, because its spaces or line breaks differ. Call edit_file again with exactly this as oldText, and format newText the same way:\n\(exact)")
+                }
                 throw ToolError("oldText was not found. Copy it exactly from read_file, including indentation.")
             }
             guard count == 1 else { throw ToolError("oldText matches \(count) places. Include more lines around it.") }
@@ -305,6 +308,17 @@ func withoutRepeatedEnd(in text: String, oldText: String, newText: String) -> St
         return oldText.hasSuffix("\n") ? kept + "\n" : kept
     }
     return newText
+}
+
+/// The one place in the file that matches when spaces and line breaks are ignored.
+func sameExceptSpacing(_ wanted: String, in text: String) -> String? {
+    let wanted = wanted.filter { !$0.isWhitespace }
+    guard wanted.count >= 6 else { return nil }
+    let filled = text.indices.filter { !text[$0].isWhitespace }, squeezed = String(filled.map { text[$0] })
+    let parts = squeezed.components(separatedBy: wanted)
+    guard parts.count == 2 else { return nil }
+    let start = parts[0].count
+    return String(text[filled[start]...filled[start + wanted.count - 1]])
 }
 
 /// Shortens long output but keeps the start and the end.

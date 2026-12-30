@@ -379,3 +379,12 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     await tools.beginRequest()
     #expect(await tools.readFile("a.py", startLine: nil) == "x = 1")
 }
+
+@Test func textThatDiffersOnlyInSpacingIsHandedBackExactly() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.py", "def add(a, b):\n    return a - b\n\nx = 1\n")
+    _ = await tools.readFile("a.py", startLine: nil)
+    let answer = await tools.editFile("a.py", oldText: "def add(a, b): return a - b", newText: "def add(a, b): return a + b")
+    #expect(answer.hasPrefix("Error:") && answer.hasSuffix("\ndef add(a, b):\n    return a - b"))
+    #expect(await tools.editFile("a.py", oldText: "nothing like it", newText: "y").contains("Copy it exactly"))
+}
