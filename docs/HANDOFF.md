@@ -24,8 +24,8 @@ Version 3 so far:
 
 ## Next steps
 
-1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs. A comparison of the other tasks before and after was still running when this was committed.
-2. Test loop: in the last live run the model did not fix `average([])` and blamed the test. An earlier run fixed it. Add evaluation cases.
+1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
+2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
 3. `Agent.talk` sometimes explains a change wrongly. Add evaluation cases, then improve or shorten it.
 4. IDE access with `siri --acp` (Agent Client Protocol): IntelliJ first, then Xcode, and VS Code through an extension.
 5. Siri AI tool app with `@AppIntent(.tool)`. The user must sign in to Xcode first. Do not use `_ModelDelegationIntent`; Apple marks it internal.
@@ -38,6 +38,12 @@ Only the user can check: the look in a real Terminal window, the sound of `/voic
 
 ## Things learned while building
 
+- Asked to add a function, the model often replaced the existing ones with it, in every mode. `lostDefinitions` sends such a change back once with the full text to use, then asks the user even in Auto. It is off when the user's own words ask to remove something (`asksToRemove`).
+- The model copies text from an error message well. Errors that contain the exact text to send work better than advice.
+- The duplicate check rejected correct edits 13 times in a row. `withoutRepeatedEnd` now trims lines that already follow the edit.
+- After the same error three times without a change, the request ends. Left alone, the model repeats the call until the limit.
+- The small tasks vary a lot: 44, 42 and 39 of 50 over two runs each. Before blaming a change, repeat the failing tasks on both versions in turn. Doing that here gave 5 of 12 before and 8 of 12 after.
+- Keep the lid open during an evaluation. Sleep ruins the scores; `siri-eval` prints INVALID when it happened. Check the build succeeded before judging its result.
 - Long chats failed because the model invented `startLine: 10` for `read_file`, missed the top of the file, and then copied its own earlier call every turn until a summary cleared the history. The commit before `open_app` failed the same way. `read_file` now returns the first page from the top when the requested line is on it.
 - `SIRI_EVAL_TRACE=1` prints the tool calls and replies of the long chat. Several long chats can run side by side; the small tasks can not, because of their 20-second limit.
 - The repository is public: https://github.com/sapiniwrld-dot/siri-cli (MIT). The user asked for later commits to be pushed.

@@ -106,6 +106,7 @@ Results of `swift run -c release siri-eval` on an M2 with 8 GB, macOS 27.3, one 
 | Messages correctly remembered or ignored | 25/26 |
 | Facts on the built-in plugin topics, with and without the plugin | 9/10 and 3/10 |
 | Questions in a chat several times longer than the model's memory (three later runs) | 8/8 |
+| Finding a bug from failing tests, at most two tries (two later runs) | 7/10 |
 
 The explanation after a change is written by the same small model and is sometimes wrong. Trust the diff and the tests.
 

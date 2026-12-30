@@ -25,7 +25,7 @@ Only say what the change shows. Do not show code and do not greet.
 
 /// Asks for a fix after the tests failed. The end of the output matters most.
 public func testFailureRequest(_ output: String) -> String {
-    "The project's tests failed after your change. Read the file, find the cause and fix it with edit_file. Do not change the tests.\n\nTest output:\n" + output.suffix(2_000)
+    "The project's tests failed after your change. The output shows the failing test, what it expected and what it got. The bug can be in older code, or in another file that the code imports. Read those files, find the line that gives the wrong value and fix it with edit_file. The tests are right; do not change them.\n\nTest output:\n" + output.suffix(2_000)
 }
 
 /// For `siri --ask`, which the real Siri can read aloud through a shortcut.

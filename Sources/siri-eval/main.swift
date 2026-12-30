@@ -100,25 +100,56 @@ func passesShell(_ command: String, in folder: URL) throws -> Bool {
     return process.terminationStatus == 0
 }
 
-func passes(_ code: String, in folder: URL) throws -> Bool {
-    let process = Process()
+func python(_ code: String, in folder: URL) throws -> (ok: Bool, output: String) {
+    let process = Process(), pipe = Pipe()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
     let setup = "import sys; sys.dont_write_bytecode=True; sys.path.insert(0, '.'); "
     process.arguments = ["-p", "(version 1)(allow default)(deny network*)(deny file-write* (require-not (literal \"/dev/null\")))", "/usr/bin/env", "python3", "-I", "-c", setup + code]
     process.currentDirectoryURL = folder
     process.standardInput = FileHandle.nullDevice
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
+    process.standardOutput = pipe
+    process.standardError = pipe
     try process.run()
-    let deadline = Date.now + 5
-    while process.isRunning, Date.now < deadline { usleep(10_000) }
-    if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit(); return false }
-    return process.terminationStatus == 0
+    let watchdog = DispatchWorkItem { kill(process.processIdentifier, SIGKILL) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: watchdog)
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    watchdog.cancel()
+    return (process.terminationReason == .exit && process.terminationStatus == 0, String(decoding: data, as: UTF8.self))
 }
+
+func passes(_ code: String, in folder: URL) throws -> Bool { try python(code, in: folder).ok }
+
+extension Result {
+    var failure: Failure? { if case .failure(let error) = self { error } else { nil } }
+}
+
+/// A project whose tests fail after a harmless first request, so that the app's
+/// test loop has to find a bug the user did not mention.
+struct Loop {
+    var name: String
+    var files: [String: String]
+    var request: String
+    /// Body of the test class.
+    var tests: String
+}
+let loops: [Loop] = [
+    Loop(name: "empty list", files: ["stats.py": "def average(xs):\n    return sum(xs) / len(xs)\n"], request: "Add a function largest(xs) to stats.py that returns the largest number.",
+         tests: "from stats import average, largest\n\nclass Tests(unittest.TestCase):\n    def test_average(self):\n        self.assertEqual(average([1, 3]), 2)\n    def test_average_of_nothing(self):\n        self.assertEqual(average([]), 0)\n    def test_largest(self):\n        self.assertEqual(largest([1, 5, 2]), 5)\n"),
+    Loop(name: "spaces", files: ["text.py": "def slug(title):\n    return title.lower().replace(' ', '-')\n"], request: "Add a function shout(s) to text.py that returns s in upper case.",
+         tests: "from text import slug, shout\n\nclass Tests(unittest.TestCase):\n    def test_slug(self):\n        self.assertEqual(slug('Hello World'), 'hello-world')\n    def test_slug_ignores_outer_spaces(self):\n        self.assertEqual(slug(' Hello World '), 'hello-world')\n    def test_shout(self):\n        self.assertEqual(shout('hi'), 'HI')\n"),
+    Loop(name: "wrong bound", files: ["limits.py": "def clamp(x, low, high):\n    if x < low:\n        return low\n    if x > high:\n        return low\n    return x\n"], request: "Add a function double(x) to limits.py that returns x times 2.",
+         tests: "from limits import clamp, double\n\nclass Tests(unittest.TestCase):\n    def test_clamp(self):\n        self.assertEqual(clamp(5, 0, 10), 5)\n        self.assertEqual(clamp(-5, 0, 10), 0)\n        self.assertEqual(clamp(50, 0, 10), 10)\n    def test_double(self):\n        self.assertEqual(double(4), 8)\n"),
+    Loop(name: "other file", files: ["tax.py": "def with_tax(price):\n    return price + 0.1\n", "cart.py": "from tax import with_tax\n\ndef total(prices):\n    return with_tax(sum(prices))\n"], request: "Add a function count(prices) to cart.py that returns how many prices there are.",
+         tests: "from cart import total, count\n\nclass Tests(unittest.TestCase):\n    def test_total_adds_ten_percent_tax(self):\n        self.assertAlmostEqual(total([50, 50]), 110)\n    def test_count(self):\n        self.assertEqual(count([1, 2]), 2)\n"),
+    Loop(name: "century", files: ["dates.py": "def is_leap(year):\n    return year % 4 == 0\n"], request: "Add a function days(year) to dates.py that returns 366 for a leap year, otherwise 365.",
+         tests: "from dates import is_leap, days\n\nclass Tests(unittest.TestCase):\n    def test_leap(self):\n        self.assertTrue(is_leap(2024) and is_leap(2000))\n        self.assertFalse(is_leap(2023))\n    def test_1900_is_not_a_leap_year(self):\n        self.assertFalse(is_leap(1900))\n    def test_days(self):\n        self.assertEqual(days(2023), 365)\n"),
+]
 
 setvbuf(stdout, nil, _IOLBF, 0)
 // SIRI_EVAL_ONLY="text" runs only the tasks whose name contains it.
-// SIRI_EVAL_TRACE=1 also prints the tool calls and replies of the long chat.
+// SIRI_EVAL_TRACE=1 also prints tool calls and replies: always for chats
+// and test loops, and for the small tasks that fail.
 let trace = ProcessInfo.processInfo.environment["SIRI_EVAL_TRACE"] != nil
 let only = ProcessInfo.processInfo.environment["SIRI_EVAL_ONLY"]
 let tasks = allTasks.filter { only == nil || $0.name.contains(only!) }
@@ -126,6 +157,7 @@ let model = SystemLanguageModel.default
 guard model.isAvailable else { print("The on-device model is not available."); exit(1) }
 let instructions = try CommandLine.arguments.dropFirst().first.map { try String(contentsOfFile: $0, encoding: .utf8) } ?? codingInstructions
 let started = Date.now
+let awake = SuspendingClock.now, always = ContinuousClock.now
 
 // What should and should not be remembered.
 let lessons: [(message: String, keep: Bool)] = [
@@ -168,6 +200,7 @@ for task in tasks {
     let before = contents(folder)
     let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
     opened.withLock { $0 = [] }
+    await toolbox.beginRequest(mayRemove: asksToRemove(task.prompt))
     let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
     let reply = Mutex("")
     var ok = true
@@ -191,11 +224,50 @@ for task in tasks {
     let detail = ok ? "" : "  <- " + reply.withLock { $0.replacing("\n", with: " ").prefix(150) }
     print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  \(task.name)\(detail)")
     if !ok {
+        if trace { print(lastTurn(of: await agent.transcript)) }
         let after = contents(folder)
-        for (name, data) in after where before[name] != data {
+        for (name, data) in after where before[name] != data && !name.hasPrefix("mc/") {
             if let text = String(data: data, encoding: .utf8) { print("      \(name): " + String(text.prefix(400)).debugDescription) }
         }
     }
+}
+// The app's test loop: a request, then up to two attempts to make the tests pass.
+if only.map({ "test loop".contains($0) }) ?? true {
+    var right = 0
+    for loop in loops {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let testName = "test_\(loop.files.keys.sorted()[0])", testText = "import unittest\n" + loop.tests
+        for (name, text) in loop.files.merging([testName: testText], uniquingKeysWith: { $1 }) { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+        let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
+        let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+        func ask(_ prompt: String) async {
+            await toolbox.beginRequest()
+            let work = Task.detached { try await agent.send(prompt) { _ in } }
+            let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
+            if let error = await work.result.failure { print("      test loop: \(error)") }
+            limit.cancel()
+            if trace { print("      > \(prompt.prefix(70).replacing("\n", with: " "))\n" + lastTurn(of: await agent.transcript)) }
+        }
+        func test() throws -> (ok: Bool, output: String) { try python("import unittest; unittest.main(module=None, argv=['tests', 'discover'])", in: folder) }
+        let begun = Date.now
+        await ask(loop.request)
+        var result = try test(), tries = 0
+        while !result.ok, tries < 2 {
+            tries += 1
+            await ask(testFailureRequest("[exit code 1]\n" + result.output))
+            // Like the app: no change means nothing new to test.
+            guard await !toolbox.changed.isEmpty else { break }
+            result = try test()
+        }
+        let kept = (try? String(contentsOf: folder.appendingPathComponent(testName), encoding: .utf8)) == testText
+        let ok = result.ok && kept
+        if ok { right += 1 }
+        print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  test loop: \(loop.name), \(tries) tries\(kept ? "" : ", it changed the tests")")
+        if !ok { for name in loop.files.keys.sorted() { print("      \(name): " + ((try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? "").debugDescription) } }
+    }
+    print("test loop \(right)/\(loops.count)")
 }
 // A chat several times longer than the model's memory must keep working.
 if only.map({ "long chat".contains($0) }) ?? true {
@@ -212,7 +284,7 @@ if only.map({ "long chat".contains($0) }) ?? true {
     var right = 0, most = 0, sum = 0, errors: [String] = []
     func ask(_ prompt: String, expecting word: String) async {
         let reply = Mutex("")
-        await toolbox.beginRequest()
+        await toolbox.beginRequest(mayRemove: asksToRemove(prompt))
         do { try await agent.send(prompt, canRetry: { await !toolbox.acted }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
         let used = (try? await agent.usage().used) ?? 0
         most = max(most, used); sum += used
@@ -245,3 +317,6 @@ if only.map({ "plugins".contains($0) }) ?? true {
 }
 print("languages \(languages.passed)/\(languages.total)")
 print("coding \(passed.coding)/\(total.coding), no-change \(passed.other)/\(total.other), \(Int(Date.now.timeIntervalSince(started)))s")
+// Sleep stalls the model and runs out the time limits, so scores mean nothing.
+let slept = (ContinuousClock.now - always) - (SuspendingClock.now - awake)
+if slept > .seconds(2) { print("INVALID: the Mac slept for \(slept.components.seconds)s during this run. Keep the lid open and use caffeinate -i.") }

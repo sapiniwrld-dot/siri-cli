@@ -103,12 +103,12 @@ let lastReply = Mutex("")
 let news = Mutex<[String]>([])
 func tell(_ text: String) { news.withLock { $0 = $0.suffix(5) + [text] } }
 
-func reply(to prompt: String) async -> Bool {
+func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
     let mode = modes.current
     lastReply.withLock { $0 = "" }
     return await interrupts.run {
         do {
-            await toolbox.beginRequest()
+            await toolbox.beginRequest(mayRemove: !fixingTests && asksToRemove(prompt))
             var message = request(prompt, mode: mode)
             if let plugin = plugins.best(for: prompt) {
                 if chatView { screen.line("Using the \(plugin.name) plugin", .dim) }
@@ -297,7 +297,7 @@ var turnChange = ""
         guard attempt < 3 else { break }
         say("✗ Tests failed. Looking for a fix (try \(attempt) of 2)", .yellow)
         screen.setActivity("Fixing the tests")
-        let fixed = await reply(to: testFailureRequest(output))
+        let fixed = await reply(to: testFailureRequest(output), fixingTests: true)
         await noteChanges()
         guard fixed, await !toolbox.changed.isEmpty else { break }
     }

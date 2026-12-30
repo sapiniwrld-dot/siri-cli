@@ -112,6 +112,7 @@ func secretFilesAreBlocked(path: String) async throws {
     // The model invents small values, which hid the top of the file from it.
     try box.put("short.txt", (1...20).map { "line \($0)" }.joined(separator: "\n"))
     #expect(await tools.readFile("short.txt", startLine: 10).hasPrefix("line 1\n"))
+    #expect(await tools.readFile("short.txt", startLine: 50).hasPrefix("line 1\n")) // past the end of a file that fits
     try box.put("long.txt", (1...2000).map { "line \($0)" }.joined(separator: "\n"))
     let page = await tools.readFile("long.txt", startLine: 10)
     #expect(page.hasPrefix("line 1\n") && page.contains("\nline 10\n"))
@@ -234,16 +235,15 @@ func secretFilesAreBlocked(path: String) async throws {
     #expect(await tools.readFile("a.py", startLine: nil) == "x")
 }
 
-@Test func editThatWouldDuplicateCodeIsSentBack() async throws {
-    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
-    let code = "def f(w, h):\n    return w * h\n\nprint(f(2, 3))\n"
-    try box.put("a.py", code)
+@Test func editThatWouldDuplicateCodeIsTrimmed() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.py", "def f(w, h):\n    return w * h\n\nprint(f(2, 3))\n")
     _ = await tools.readFile("a.py", startLine: nil)
-    #expect(await tools.editFile("a.py", oldText: "def f(w, h):", newText: "def area(w, h):\n    return w * h").contains("duplicate"))
-    #expect(ui.asked.withLock { $0.isEmpty })
-    #expect(box.get("a.py") == code)
+    #expect(await tools.editFile("a.py", oldText: "def f(w, h):", newText: "def area(w, h):\n    return w * h") == "Edited.")
+    #expect(box.get("a.py") == "def area(w, h):\n    return w * h\n\nprint(f(2, 3))\n")
     // Adding a line before an unrelated one is still fine.
-    #expect(await tools.editFile("a.py", oldText: "def f(w, h):\n", newText: "def f(w, h):\n    print(w)\n") == "Edited.")
+    #expect(await tools.editFile("a.py", oldText: "def area(w, h):\n", newText: "def area(w, h):\n    print(w)\n") == "Edited.")
+    #expect(box.get("a.py") == "def area(w, h):\n    print(w)\n    return w * h\n\nprint(f(2, 3))\n")
 }
 
 @Test func filesMustBeReadBeforeEditing() async throws {
@@ -313,4 +313,69 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(await !tools.acted)
     await tools.beginRequest()
     #expect(await tools.readFile("big.txt", startLine: nil).count > 5_000)
+}
+
+@Test func changesThatDropAFunctionGoBackThenTheUserDecides() async throws {
+    let box = try Sandbox(), ui = FakeUI(answer: false), tools = try box.toolbox(ui, mode: .auto)
+    let code = "def average(xs):\n    return sum(xs) / len(xs)\n"
+    try box.put("stats.py", code)
+    _ = await tools.readFile("stats.py", startLine: nil)
+    let lost = await tools.writeFile("stats.py", content: "def largest(xs):\n    return max(xs)\n")
+    #expect(lost.hasPrefix("Error:") && lost.contains("average"))
+    // The model copies well, so the error holds the complete text to send.
+    #expect(lost.contains(code + "\ndef largest(xs):\n    return max(xs)\n"))
+    #expect(ui.asked.withLock { $0.isEmpty })
+    // Second time: asks even in Auto mode, with a warning.
+    #expect(await tools.editFile("stats.py", oldText: code, newText: "def largest(xs):\n    return max(xs)\n") == Toolbox.refusal)
+    #expect(ui.preview.withLock { $0.last?.text.contains("removes average") == true })
+    #expect(box.get("stats.py") == code)
+    // Keeping the function is fine, and so is a new request.
+    #expect(await tools.writeFile("stats.py", content: code + "\ndef largest(xs):\n    return max(xs)\n") == "Edited.")
+}
+
+@Test func lostDefinitionsAreFound() {
+    let two = "def a():\n    return 1\n\ndef b():\n    return 2\n"
+    #expect(lostDefinitions(from: two, to: "def b():\n    return 2\n") == ["a"])
+    #expect(lostDefinitions(from: two, to: two + "def c():\n    return 3\n").isEmpty)
+    #expect(lostDefinitions(from: two, to: two.replacing("return 1", with: "return 9")).isEmpty)
+    #expect(lostDefinitions(from: "def f(w, h):\n    return w * h\n", to: "def area(w, h):\n    return w * h\n").isEmpty) // renamed
+    #expect(lostDefinitions(from: "export async function go() {\n  run();\n}\n", to: "") == ["go"])
+    #expect(lostDefinitions(from: "public func go() {\n  run()\n}\n", to: "") == ["go"])
+    #expect(lostDefinitions(from: "# def of a class that is old\nx = 1\n", to: "x = 2\n").isEmpty)
+}
+
+@Test func codeRepeatedAfterTheEditIsNotDuplicated() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.py", "def a():\n    return 1\n\ndef b():\n    return 2\n\ndef c():\n    return 3\n")
+    _ = await tools.readFile("a.py", startLine: nil)
+    // newText covers b as well, although oldText does not.
+    #expect(await tools.editFile("a.py", oldText: "def a():\n    return 1", newText: "def a():\n    return 9\n\ndef b():\n    return 2") == "Edited.")
+    #expect(box.get("a.py") == "def a():\n    return 9\n\ndef b():\n    return 2\n\ndef c():\n    return 3\n")
+    // Blank lines in between do not matter.
+    #expect(await tools.editFile("a.py", oldText: "def a():\n    return 9", newText: "def a():\n    return 9 + 1\ndef b():\n    return 2\n") == "Edited.")
+    #expect(box.get("a.py")?.hasPrefix("def a():\n    return 9 + 1\n\ndef b():\n    return 2\n\ndef c():") == true)
+    // A changed copy of the next lines is still unclear, so it goes back.
+    #expect(await tools.editFile("a.py", oldText: "def a():\n    return 9 + 1", newText: "def a():\n    return 1\n\ndef b():\n    return 7").contains("duplicate"))
+}
+
+@Test func functionsGoWithoutAFussWhenTheUserAskedForIt() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui, mode: .auto)
+    try box.put("a.py", "def a():\n    return 1\n\ndef b():\n    return 2\n")
+    await tools.beginRequest(mayRemove: asksToRemove("Please delete a() from a.py"))
+    _ = await tools.readFile("a.py", startLine: nil)
+    #expect(await tools.editFile("a.py", oldText: "def a():\n    return 1\n\n", newText: "") == "Edited.")
+    #expect(ui.asked.withLock { $0.isEmpty })
+    #expect(asksToRemove("Replace f with g") && asksToRemove("rewrite this file"))
+    #expect(!asksToRemove("Add a function largest(xs)") && !asksToRemove("fix the address"))
+}
+
+@Test func theSameErrorOverAndOverEndsTheRequest() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.py", "x = 1\n")
+    _ = await tools.readFile("a.py", startLine: nil)
+    for _ in 0..<2 { #expect(await tools.editFile("a.py", oldText: "y", newText: "z").contains("not found")) }
+    #expect(await tools.editFile("a.py", oldText: "y", newText: "z").contains("Stop calling tools"))
+    #expect(await tools.readFile("a.py", startLine: nil).contains("Stop calling tools"))
+    await tools.beginRequest()
+    #expect(await tools.readFile("a.py", startLine: nil) == "x = 1")
 }
