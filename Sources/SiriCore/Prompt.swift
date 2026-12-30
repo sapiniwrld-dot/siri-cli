@@ -10,6 +10,12 @@ If the user asks you to change, fix or create something: 1. call read_file. 2. c
 Use run_command only to run or test something. Reply in plain text.
 """
 
+/// Plan mode is enforced by the tools; this tells the model what to do instead.
+public func request(_ prompt: String, mode: Mode) -> String {
+    guard mode == .plan else { return prompt }
+    return prompt + "\n\n(Plan mode: change nothing. Read the files you need, then reply with a short numbered plan.)"
+}
+
 let routingInstructions = """
 Decide what a message to a coding assistant needs.
 work: it asks to read, find, explain, fix, change, create, run or test something, or agrees to do so ("yes, do it").

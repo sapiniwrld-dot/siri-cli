@@ -58,3 +58,13 @@ private func turn(_ ask: String, _ answer: String) -> [Transcript.Entry] {
     #expect(text.contains("Summary:\nAll fine."))
     #expect(text.count < 3_300)
 }
+
+@Test func lookIsRemembered() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("siri-settings-\(UUID().uuidString)/settings.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    #expect(Settings.load(from: url).look == .color)
+    var settings = Settings()
+    settings.look = .mono
+    try settings.save(to: url)
+    #expect(Settings.load(from: url).look == .mono)
+}

@@ -2,24 +2,22 @@
 
 ## Prompt to paste into Codex
 
-> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md` and `docs/design.md`. Run `git status`, `git log --oneline` and `swift test` (once a package exists) to see the real state, and keep any uncommitted work. Then continue from "Next step". Follow the design's safety rules, commit locally after each milestone, update `docs/HANDOFF.md`, and do not push.
+> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md`, `docs/design.md` and `docs/design-v2.md`. Run `git status`, `git log --oneline` and `swift test` (once a package exists) to see the real state, and keep any uncommitted work. Then continue from "Next step". Follow the design's safety rules, commit locally after each milestone, update `docs/HANDOFF.md`, and do not push.
 
 ## Status
 
-- [x] 1. Go/no-go spike
-- [x] 2. Repo and design
-- [x] 3. Chat
-- [x] 4. Read-only tools and `Workspace`
-- [x] 5. Approvals, edit, write, undo
-- [x] 6. `run_command`
-- [x] 7. Context compaction and saved sessions
-- [x] 8. README, install to `~/.local/bin/siri`, 10-task evaluation
+Version 1 is complete. Version 2 follows `docs/design-v2.md`:
+
+- [x] 1. Plan, edit and auto modes
+- [x] 2. Message box at the bottom
+- [x] 3. Theme and symbol. Changed at the user's request: a ring-and-wave symbol like the menu bar one, with `/look color` and `/look mono`
+- [ ] 4. Memory
+- [ ] 5. `siri --ask` and the shortcut steps
+- [ ] 6. Evaluation, README, reinstall
 
 ## Next step
 
-Version 1 is complete. Not yet checked: that it answers with Wi-Fi off (the user does this).
-
-Ideas, only if the user asks: improve weak evaluation tasks, pick a public name and push to GitHub, add Apple's cloud model once the user has the entitlement.
+Step 4, memory. After version 2, the user wants to try letting Siri AI call this app as a tool: a small Mac app with an `@AppIntent(.tool)` intent (Siri AI Developer Preview, macOS 27.3). It must be built in Xcode and signed with a development profile, so the user first signs in to Xcode. Do not use `_ModelDelegationIntent`; Apple marks it internal.
 
 ## Things learned while building
 

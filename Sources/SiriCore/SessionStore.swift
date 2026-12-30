@@ -10,7 +10,7 @@ public struct SessionStore: Sendable {
 
     let directory: URL
 
-    public init(directory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".siri-cli/sessions")) {
+    public init(directory: URL = appFolder.appendingPathComponent("sessions")) {
         self.directory = directory
     }
 
@@ -20,15 +20,7 @@ public struct SessionStore: Sendable {
     }
 
     public func save(_ transcript: Transcript, id: String, folder: String) throws {
-        let manager = FileManager.default
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let data = try JSONEncoder().encode(Saved(folder: folder, transcript: transcript))
-        // Create the file private, then swap it in, so it is never readable by others.
-        let temporary = directory.appendingPathComponent(".\(id).tmp")
-        try? manager.removeItem(at: temporary)
-        guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]),
-              rename(temporary.path, directory.appendingPathComponent(id + ".json").path) == 0
-        else { throw ToolError("Cannot save this chat.") }
+        try writePrivately(JSONEncoder().encode(Saved(folder: folder, transcript: transcript)), to: directory.appendingPathComponent(id + ".json"))
     }
 
     /// The newest saved chat for this folder, other than the current one.

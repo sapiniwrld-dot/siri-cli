@@ -39,7 +39,7 @@ public actor Toolbox {
     func listFiles(_ path: String?) -> String {
         attempt {
             let url = try workspace.resolve(path.flatMap { $0.isEmpty ? nil : $0 } ?? ".")
-            ui.note("list \(workspace.relative(url))")
+            ui.note("Listing \(workspace.relative(url))")
             let (files, complete) = workspace.files(under: url)
             if files.isEmpty { return "No files." }
             let text = files.map(workspace.relative).joined(separator: "\n")
@@ -51,7 +51,7 @@ public actor Toolbox {
         attempt {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
-            ui.note("read \(name)")
+            ui.note("Reading \(name)")
             let text = try workspace.text(workspace.data(at: url), name: name).replacingOccurrences(of: "\r\n", with: "\n")
             if text.isEmpty { return "[\(name) is empty]" }
             var lines = text.components(separatedBy: "\n")
@@ -75,7 +75,7 @@ public actor Toolbox {
     func search(_ query: String) -> String {
         attempt {
             guard !query.isEmpty else { throw ToolError("Search text is empty.") }
-            ui.note("search \(query)")
+            ui.note("Searching for \(query)")
             var matches: [String] = []
             let (files, complete) = try workspace.files(under: workspace.resolve("."))
             outer: for file in files {
