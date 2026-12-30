@@ -27,7 +27,7 @@ Version 3 so far:
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
 3. Done 2026-12-30. Eight explanation cases in `siri-eval`, three times each: 19 of 48 before, 44 of 48 after. Much of the gain is that it now ends with an offer it can carry out. Still weak: after a rename it often offers to update a call that the change already updated, which the checks do not count.
-4. IDE access with `siri --acp` (Agent Client Protocol): IntelliJ first, then Xcode, and VS Code through an extension.
+4. Started 2026-12-30: `siri --acp` works with the real model from a script, both approving and rejecting a change (`ACP.swift`, `ACPTests.swift`). Next: try it in IntelliJ through `~/.jetbrains/acp.json` (the user must do this), then VS Code through an extension. Xcode is not in the list of ACP clients and support could not be confirmed. Not included yet: loading old chats, native diffs, the test loop.
 5. Siri AI tool app with `@AppIntent(.tool)`. The user must sign in to Xcode first. Do not use `_ModelDelegationIntent`; Apple marks it internal.
 6. Asked for by the user, needs a decision before building:
    - Controlling the screen, with permission. It needs macOS Accessibility and Screen Recording permission, and this model makes mistakes on about 2 of 10 small edits. Suggested start: one approved action at a time.

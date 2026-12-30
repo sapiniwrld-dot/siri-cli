@@ -84,6 +84,16 @@ Click **Add Shortcut** for each. In Shortcuts, open Settings, then Advanced, and
 
 These run on the Mac only. An iPhone would need a shortcut that connects to the Mac with Remote Login.
 
+## Use it in an editor
+
+`siri --acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com). For JetBrains editors with AI Assistant, add this to `~/.jetbrains/acp.json`, with the full path from `which siri`:
+
+```json
+{ "agent_servers": { "siri-cli": { "command": "/full/path/to/siri", "args": ["--acp"], "env": {} } } }
+```
+
+Changes and commands ask for approval in the editor, following the same modes. The test loop, git and explanations are only in the terminal. Tested with a script, not yet inside an editor.
+
 ## Privacy and safety
 
 - The model runs on your Mac. There is no account, usage charge or daily limit.

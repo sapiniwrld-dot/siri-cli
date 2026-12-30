@@ -30,7 +30,7 @@ Option-Return adds a line. Up and Down recall messages.
 let terminal = Terminal()
 var arguments = CommandLine.arguments.dropFirst()
 if arguments.first == "--help" || arguments.first == "-h" {
-    terminal.line("Usage: siri              start a chat\n       siri \"question\"   answer once and exit\n       siri --recent    start a chat in the last project you used\n       siri --ask        read a question from standard input and print a short answer,\n                         without access to files, commands or memories\n\n\(help)")
+    terminal.line("Usage: siri              start a chat\n       siri \"question\"   answer once and exit\n       siri --recent    start a chat in the last project you used\n       siri --ask        read a question from standard input and print a short answer,\n                         without access to files, commands or memories\n       siri --acp       work inside an editor that supports the Agent Client Protocol\n\n\(help)")
     exit(0)
 }
 
@@ -64,6 +64,27 @@ if arguments.first == "--ask" {
 if arguments.first == "--recent", arguments.count == 1 {
     if let recent = SessionStore().recentFolder() { FileManager.default.changeCurrentDirectoryPath(recent) }
     arguments = []
+}
+if arguments.first == "--acp", arguments.count == 1 {
+    // An editor talks to us over standard input and output; see ACP.swift.
+    let server = ACPServer(write: { FileHandle.standardOutput.write($0 + Data("\n".utf8)) }) { folder, ui in
+        let workspace = try Workspace(root: folder), root = workspace.root, modes = ModeSwitch(root: root)
+        let memories = (try? MemoryStore(folder: root))?.forChat ?? []
+        let toolbox = Toolbox(workspace: workspace, ui: ui, modes: modes)
+        let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+        let ready = Task { await agent.remember(memories) }
+        return ACPServer.Chat(root: root, modes: modes) { prompt, onText in
+            await ready.value
+            await toolbox.beginRequest(mayRemove: asksToRemove(prompt))
+            try await agent.send(prompt, canRetry: { await !toolbox.acted }, onText: onText)
+        }
+    }
+    let input = Thread {
+        while let line = readLine() { if !line.isEmpty { server.receive(Data(line.utf8)) } }
+        Task { await server.close(); exit(0) }
+    }
+    input.start()
+    while true { try? await Task.sleep(for: .seconds(3_600)) }
 }
 let folder = FileManager.default.currentDirectoryPath
 guard let workspace = try? Workspace(root: folder) else {
