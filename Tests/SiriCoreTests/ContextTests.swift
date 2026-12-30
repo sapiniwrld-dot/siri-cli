@@ -89,3 +89,9 @@ private func turn(_ ask: String, _ answer: String) -> [Transcript.Entry] {
     let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"look":"mono"}"#.utf8))
     #expect(old.look == .mono && old.choseLook == nil)
 }
+
+@Test func explanationsHearOfFailingTestsOnlyWhenThereAreSome() {
+    #expect(!talkFacts(request: "a", change: "b", news: []).contains("fail"))
+    #expect(!talkFacts(request: "a", change: "b", news: ["the tests passed"]).contains("fail"))
+    #expect(talkFacts(request: "a", change: "b", news: ["the tests still fail"]).contains("not solved yet"))
+}

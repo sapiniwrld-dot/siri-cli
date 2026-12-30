@@ -26,7 +26,7 @@ Version 3 so far:
 
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
-3. `Agent.talk` sometimes explains a change wrongly. Add evaluation cases, then improve or shorten it.
+3. Done 2026-12-30. Eight explanation cases in `siri-eval`, three times each: 19 of 48 before, 44 of 48 after. Much of the gain is that it now ends with an offer it can carry out. Still weak: after a rename it often offers to update a call that the change already updated, which the checks do not count.
 4. IDE access with `siri --acp` (Agent Client Protocol): IntelliJ first, then Xcode, and VS Code through an extension.
 5. Siri AI tool app with `@AppIntent(.tool)`. The user must sign in to Xcode first. Do not use `_ModelDelegationIntent`; Apple marks it internal.
 6. Asked for by the user, needs a decision before building:
@@ -38,6 +38,7 @@ Only the user can check: the look in a real Terminal window, the sound of `/voic
 
 ## Things learned while building
 
+- A rule such as "if the tests still fail, say so" made the model announce failing tests every time. `talkFacts` adds that sentence only when the app knows that they fail. The first checks scored this 21 of 24, so read the replies, not only the score.
 - Asked to add a function, the model often replaced the existing ones with it, in every mode. `lostDefinitions` sends such a change back once with the full text to use, then asks the user even in Auto. It is off when the user's own words ask to remove something (`asksToRemove`).
 - The model copies text from an error message well. Errors that contain the exact text to send work better than advice.
 - The duplicate check rejected correct edits 13 times in a row. `withoutRepeatedEnd` now trims lines that already follow the edit.

@@ -19,9 +19,22 @@ public func withNews(_ news: [String], _ message: String) -> String {
 /// be talkative made it noticeably worse at coding.
 let talkInstructions = """
 You are a friendly programming partner. You are told what the user asked and the change that was just made: lines with - were removed, lines with + were added.
-Talk to the user in two or three short sentences of plain text. Say why the change was needed and how it works now, in simple words. Then suggest one specific next step as a question.
+First say in one or two short sentences what was wrong or missing and what the code does now, in simple words.
+Then end with one question that offers a useful next step you could do in the project, starting with "Should I" or "Do you want me to".
 Only say what the change shows. Do not show code and do not greet.
 """
+
+/// What `talkInstructions` works from. Failing tests are mentioned only when
+/// there are any: as a general rule, the model announced them every time.
+func talkFacts(request: String, change: String, news: [String]) -> String {
+    var facts = "The user asked: \(request.prefix(1_000))\n\nThe change:\n\(trim(change, to: 4_000))"
+    if news.contains(where: { $0.contains("fail") }) {
+        facts += "\n\nThe tests still fail after this change. Tell the user that the problem is not solved yet."
+    } else if !news.isEmpty {
+        facts += "\n\nAfterwards: " + news.joined(separator: "; ")
+    }
+    return facts
+}
 
 /// Asks for a fix after the tests failed. The end of the output matters most.
 public func testFailureRequest(_ output: String) -> String {

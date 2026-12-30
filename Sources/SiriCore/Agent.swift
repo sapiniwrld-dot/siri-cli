@@ -87,7 +87,7 @@ public actor Agent {
     /// not change anything, and its own session, so it does not fill the chat.
     public func talk(about request: String, change: String, news: [String], onText: @Sendable (String) -> Void) async throws {
         let partner = LanguageModelSession(model: model, instructions: talkInstructions)
-        let facts = "The user asked: \(request.prefix(1_000))\n\nThe change:\n\(trim(change, to: 4_000))" + (news.isEmpty ? "" : "\n\nAfterwards: " + news.joined(separator: "; "))
+        let facts = talkFacts(request: request, change: change, news: news)
         var printed = ""
         for try await snapshot in partner.streamResponse(to: facts, options: GenerationOptions(maximumResponseTokens: 200)) {
             try Task.checkCancellation()
