@@ -10,6 +10,7 @@ import Synchronization
 struct AutoApprover: UserInterface {
     func note(_ text: String) {}
     func output(_ text: String) {}
+    func show(_ title: String, preview: [PreviewLine]) {}
     func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool { title != "run command" }
 }
 

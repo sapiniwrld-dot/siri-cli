@@ -9,6 +9,8 @@ public struct PreviewLine: Equatable, Sendable {
 public protocol UserInterface: Sendable {
     func note(_ text: String)
     func output(_ text: String)
+    /// Shows a change that is applied without asking.
+    func show(_ title: String, preview: [PreviewLine])
     func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool
 }
 
@@ -27,9 +29,13 @@ public struct Approver: UserInterface {
         for line in text.split(whereSeparator: \.isNewline) { terminal.line("  │ " + line, .dim) }
     }
 
-    public func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool {
+    public func show(_ title: String, preview: [PreviewLine]) {
         terminal.line("\n  " + title, .bold)
         for line in preview { terminal.line("  " + line.text, line.style) }
+    }
+
+    public func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool {
+        show(title, preview: preview)
         guard terminal.isInteractive else {
             terminal.line("  Refused: approval needs an interactive terminal.", .yellow)
             return false

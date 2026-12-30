@@ -85,9 +85,10 @@ extension Toolbox {
             let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !command.isEmpty, !command.contains("\0") else { throw ToolError("The command is empty or invalid.") }
             guard command.count <= 2_000 else { throw ToolError("The command is too long. Put it in a script file.") }
+            guard modes.current != .plan else { return Self.planOnly }
             let preview = command.components(separatedBy: "\n").map { PreviewLine(text: "$ " + $0, style: nil) }
                 + [PreviewLine(text: "Runs with your full user permissions, not limited to this folder. /undo cannot reverse it.", style: .yellow)]
-            guard ui.approve("run command", preview: preview, question: "Run?") else { return Self.refusal }
+            guard ui.approve("run command", preview: preview, question: "Run this command?") else { return Self.refusal }
             let result = try runShell(command, in: workspace.root, timeout: timeout)
             let ending = switch result.end {
             case .exited(let code): "exit code \(code)"

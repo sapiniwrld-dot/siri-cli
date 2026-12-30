@@ -5,15 +5,18 @@ import Foundation
 public actor Toolbox {
     static let maxOutput = 6_000
     static let maxCalls = 15
+    static let planOnly = "Error: Plan mode is on, so nothing can be changed or run. Reply with a short plan instead."
     static let refusal = "The user refused this. Do not try again. Ask what they want instead."
 
     var workspace: Workspace
     let ui: any UserInterface
+    let modes: ModeSwitch
     private var calls = 0
 
-    public init(workspace: Workspace, ui: any UserInterface) {
+    public init(workspace: Workspace, ui: any UserInterface, modes: ModeSwitch? = nil) {
         self.workspace = workspace
         self.ui = ui
+        self.modes = modes ?? ModeSwitch(root: workspace.root)
     }
 
     /// Call before each user request: resets the tool-call limit.
@@ -132,7 +135,11 @@ public actor Toolbox {
     private func save(_ content: String, to url: URL, path: String, before: Data?, title: String, preview: [PreviewLine]) throws -> String {
         let data = Data(content.utf8)
         guard data.count <= Workspace.maxFileSize else { throw ToolError("The new content is too large.") }
-        guard ui.approve(title, preview: preview, question: "Apply?") else { return Self.refusal }
+        switch modes.current {
+        case .plan: return Self.planOnly
+        case .edit: guard ui.approve(title, preview: preview, question: "Apply this change?") else { return Self.refusal }
+        case .auto: ui.show(title, preview: preview)
+        }
         // The file or a link may have changed while the question was open.
         guard try workspace.resolve(path) == url, (try? Data(contentsOf: url)) == before else {
             throw ToolError("\(workspace.relative(url)) changed while waiting for approval. Read it again.")

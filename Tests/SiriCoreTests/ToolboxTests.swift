@@ -11,6 +11,8 @@ final class FakeUI: UserInterface {
     init(answer: Bool = true, onAsk: @escaping @Sendable () -> Void = {}) { self.answer = answer; self.onAsk = onAsk }
     func note(_ text: String) {}
     func output(_ text: String) {}
+    let shown = Mutex<[String]>([])
+    func show(_ title: String, preview: [PreviewLine]) { shown.withLock { $0.append(title) } }
     func approve(_ title: String, preview lines: [PreviewLine], question: String) -> Bool {
         asked.withLock { $0.append(title) }
         preview.withLock { $0 = lines }
@@ -39,7 +41,12 @@ final class Sandbox: Sendable {
     func link(_ name: String, to target: String) throws {
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent(name).path, withDestinationPath: target)
     }
-    func toolbox(_ ui: FakeUI = FakeUI()) throws -> Toolbox { Toolbox(workspace: try Workspace(root: root.path), ui: ui) }
+    func toolbox(_ ui: FakeUI = FakeUI(), mode: Mode = .edit) throws -> Toolbox {
+        let workspace = try Workspace(root: root.path)
+        let modes = ModeSwitch(root: workspace.root)
+        modes.set(mode)
+        return Toolbox(workspace: workspace, ui: ui, modes: modes)
+    }
 }
 
 @Test(arguments: ["../project-outside/secret.txt", "/etc/passwd", "~/.ssh/config", "a/../../project-outside/secret.txt", "missing/../../x", ""])
