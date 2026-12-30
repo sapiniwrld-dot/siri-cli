@@ -116,14 +116,21 @@ public actor Toolbox {
             if text.isEmpty { return "[\(name) is empty]" }
             var lines = text.components(separatedBy: "\n")
             if lines.last == "" { lines.removeLast() }
-            let first = max(1, startLine ?? 1)
-            guard first <= lines.count else { throw ToolError("\(name) has only \(lines.count) lines.") }
-            var taken: [String] = [], size = 0
-            for line in lines[(first - 1)...] {
-                size += line.count + 1
-                if size > room, !taken.isEmpty { break }
-                taken.append(line)
+            let start = max(1, startLine ?? 1)
+            guard start <= lines.count else { throw ToolError("\(name) has only \(lines.count) lines.") }
+            func page(from first: Int) -> [String] {
+                var taken: [String] = [], size = 0
+                for line in lines[(first - 1)...] {
+                    size += line.count + 1
+                    if size > room, !taken.isEmpty { break }
+                    taken.append(line)
+                }
+                return taken
             }
+            // The model often invents a small startLine and then misses the top
+            // of the file, so a line on the first page gets that whole page.
+            var first = 1, taken = page(from: 1)
+            if start > taken.count { first = start; taken = page(from: start) }
             let last = first + taken.count - 1
             let body = trim(taken.joined(separator: "\n"), to: room)
             if first == 1, last == lines.count { return body }

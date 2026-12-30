@@ -107,6 +107,17 @@ func secretFilesAreBlocked(path: String) async throws {
     #expect(await tools.readFile("long.txt", startLine: 5000).contains("only 2000 lines"))
 }
 
+@Test func startLineOnTheFirstPageReadsFromTheTop() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    // The model invents small values, which hid the top of the file from it.
+    try box.put("short.txt", (1...20).map { "line \($0)" }.joined(separator: "\n"))
+    #expect(await tools.readFile("short.txt", startLine: 10).hasPrefix("line 1\n"))
+    try box.put("long.txt", (1...2000).map { "line \($0)" }.joined(separator: "\n"))
+    let page = await tools.readFile("long.txt", startLine: 10)
+    #expect(page.hasPrefix("line 1\n") && page.contains("\nline 10\n"))
+    #expect(await tools.readFile("long.txt", startLine: 1500).hasPrefix("line 1500\n"))
+}
+
 @Test func binaryFilesAndFoldersAreNotRead() async throws {
     let box = try Sandbox(), tools = try box.toolbox()
     try box.put("a.bin", "x\0y")

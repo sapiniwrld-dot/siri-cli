@@ -2,7 +2,7 @@
 
 ## Prompt to continue (Claude Code or Codex)
 
-> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md` and `docs/design-v3.md`. Run `git status`, `git log --oneline` and `swift test` to see the real state, and keep any uncommitted work. Then do "Next steps" in order. Judge every change to a prompt or tool with `siri-eval`, before and after. Follow the safety rules, commit locally after each step, update this file, and do not push.
+> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md` and `docs/design-v3.md`. Run `git status`, `git log --oneline` and `swift test` to see the real state, and keep any uncommitted work. Then do "Next steps" in order. Judge every change to a prompt or tool with `siri-eval`, before and after. Follow the safety rules, commit locally after each step, push to `origin/main`, and update this file.
 
 ## Done on 2026-12-30
 
@@ -24,7 +24,7 @@ Version 3 so far:
 
 ## Next steps
 
-1. Long chats: the last two evaluations got 4 of 8, an earlier one 7 of 8 (its miss was a faulty check). In the last run it answered "The number is 15" for the first four files. Find the cause first; suspects are the `open_app` tool taking up room, `needsTools`, and normal variation. Run `SIRI_EVAL_ONLY="long chat"` several times on commits before and after.
+1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs. A comparison of the other tasks before and after was still running when this was committed.
 2. Test loop: in the last live run the model did not fix `average([])` and blamed the test. An earlier run fixed it. Add evaluation cases.
 3. `Agent.talk` sometimes explains a change wrongly. Add evaluation cases, then improve or shorten it.
 4. IDE access with `siri --acp` (Agent Client Protocol): IntelliJ first, then Xcode, and VS Code through an extension.
@@ -38,6 +38,9 @@ Only the user can check: the look in a real Terminal window, the sound of `/voic
 
 ## Things learned while building
 
+- Long chats failed because the model invented `startLine: 10` for `read_file`, missed the top of the file, and then copied its own earlier call every turn until a summary cleared the history. The commit before `open_app` failed the same way. `read_file` now returns the first page from the top when the requested line is on it.
+- `SIRI_EVAL_TRACE=1` prints the tool calls and replies of the long chat. Several long chats can run side by side; the small tasks can not, because of their 20-second limit.
+- The repository is public: https://github.com/sapiniwrld-dot/siri-cli (MIT). The user asked for later commits to be pushed.
 - `siri-eval` is the way to judge any change to `Prompt.swift`. Results vary between runs, so run it at least twice. `SIRI_EVAL_ONLY=text` runs matching tasks only.
 - Known weak spots: "My project is called X" can trigger a file creation, general knowledge questions sometimes search the project, and multi-line renames are unreliable.
 - `needsTools` turns tools off for plain chat. Its errors should lean toward allowing tools. A version with more categories blocked real questions, so it was rejected.

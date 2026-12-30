@@ -60,6 +60,23 @@ let allTasks: [Case] = [
     Case(name: "ask: look up", files: ["shop/tax.py": "RATE = 0.05\n", "main.py": "print('hi')\n"], prompt: "What is the tax RATE in this project?", mustSay: "0.05"),
 ]
 
+/// The newest turn as short lines: tool calls, the start of each result, replies.
+func lastTurn(of transcript: Transcript) -> String {
+    func text(_ segments: [Transcript.Segment]) -> String {
+        segments.compactMap { if case .text(let part) = $0 { part.content } else { nil } }.joined().replacing("\n", with: " ")
+    }
+    let entries = Array(transcript)
+    let start = entries.lastIndex { if case .prompt = $0 { true } else { false } } ?? 0
+    return entries[start...].compactMap { entry in
+        switch entry {
+        case .toolCalls(let calls): calls.map { "        call \($0.toolName) \($0.arguments.jsonString)" }.joined(separator: "\n")
+        case .toolOutput(let output): "        result (\(text(output.segments).count) characters) \(text(output.segments).prefix(60))"
+        case .response(let response): "        reply \(text(response.segments).prefix(160))"
+        default: nil
+        }
+    }.joined(separator: "\n")
+}
+
 func contents(_ folder: URL) -> [String: Data] {
     var found: [String: Data] = [:]
     for name in FileManager.default.enumerator(atPath: folder.path)?.allObjects as? [String] ?? [] {
@@ -101,6 +118,8 @@ func passes(_ code: String, in folder: URL) throws -> Bool {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 // SIRI_EVAL_ONLY="text" runs only the tasks whose name contains it.
+// SIRI_EVAL_TRACE=1 also prints the tool calls and replies of the long chat.
+let trace = ProcessInfo.processInfo.environment["SIRI_EVAL_TRACE"] != nil
 let only = ProcessInfo.processInfo.environment["SIRI_EVAL_ONLY"]
 let tasks = allTasks.filter { only == nil || $0.name.contains(only!) }
 let model = SystemLanguageModel.default
@@ -197,6 +216,7 @@ if only.map({ "long chat".contains($0) }) ?? true {
         do { try await agent.send(prompt, canRetry: { await !toolbox.acted }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
         let used = (try? await agent.usage().used) ?? 0
         most = max(most, used); sum += used
+        if trace { print("      [\(used) tokens] \(prompt)\n" + lastTurn(of: await agent.transcript)) }
         if word.isEmpty || reply.withLock({ $0.contains(word) }) { right += 1 } else { print("      long chat: \(prompt) <- " + reply.withLock { String($0.prefix(120)) }) }
     }
     await ask("My cat is called Biscuit. Please remember that.", expecting: "")
