@@ -69,7 +69,7 @@ public actor Agent {
     /// Whether a message is about the project. Without this check the model
     /// sometimes creates files in reply to small talk. Unsure means yes.
     func needsTools(_ prompt: String) async -> Bool {
-        guard !tools.isEmpty else { return false }
+        guard !tools.isEmpty, !isPlainStatement(prompt) else { return false }
         let judge = LanguageModelSession(model: model, instructions: routingInstructions)
         let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 50)
         let answer = try? await judge.respond(to: "Message: \(prompt.prefix(1_000))", generating: Routing.self, options: options)

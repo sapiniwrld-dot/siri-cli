@@ -72,6 +72,12 @@ func secretsAreNotSaved(text: String) throws {
 @Test(arguments: ["Fix the bug in my parser.", "Do you always sort first?", "I like it", "it never finishes", "I'm a bit lost", "Use a loop here", "I prefer the loop this time", "I use a loop in calc.py, is that ok?"])
 func passingRemarksAreNotLasting(message: String) { #expect(!statesSomethingLasting(message)) }
 
+@Test func onlyPlainStatementsSkipTheTools() {
+    #expect(isPlainStatement("My project is called Bluebird. Reply OK."))
+    #expect(isPlainStatement("I prefer tabs over spaces."))
+    for text in ["We use pytest here, fix the tests", "I prefer tabs, update calc.py", "Fix the bug", "What is this?"] { #expect(!isPlainStatement(text)) }
+}
+
 @Test func personalFactsApplyEverywhere() {
     for text in ["I prefer tabs", "My name is Orion", "Always add type hints"] { #expect(!isAboutProject(text)) }
     for text in ["We deploy with make", "our app uses Python", "This project targets macOS"] { #expect(isAboutProject(text)) }

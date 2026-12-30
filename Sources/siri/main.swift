@@ -18,9 +18,9 @@ Option-Return adds a line. Up and Down recall messages.
 """
 
 let terminal = Terminal()
-let arguments = CommandLine.arguments.dropFirst()
+var arguments = CommandLine.arguments.dropFirst()
 if arguments.first == "--help" || arguments.first == "-h" {
-    terminal.line("Usage: siri              start a chat\n       siri \"question\"   answer once and exit\n       siri --ask        read a question from standard input and print a short answer,\n                         without access to files, commands or memories\n\n\(help)")
+    terminal.line("Usage: siri              start a chat\n       siri \"question\"   answer once and exit\n       siri --recent    start a chat in the last project you used\n       siri --ask        read a question from standard input and print a short answer,\n                         without access to files, commands or memories\n\n\(help)")
     exit(0)
 }
 
@@ -46,6 +46,10 @@ if arguments.first == "--ask" {
         terminal.error(explain(error))
         exit(1)
     }
+}
+if arguments.first == "--recent", arguments.count == 1 {
+    if let recent = SessionStore().recentFolder() { FileManager.default.changeCurrentDirectoryPath(recent) }
+    arguments = []
 }
 let folder = FileManager.default.currentDirectoryPath
 guard let workspace = try? Workspace(root: folder) else {

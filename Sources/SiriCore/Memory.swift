@@ -126,6 +126,11 @@ func statesSomethingLasting(_ message: String) -> Bool {
     return lasting.contains { text.range(of: $0, options: .regularExpression) != nil }
 }
 
+/// A lasting statement that asks for nothing, such as "My app is called Orbit."
+func isPlainStatement(_ message: String) -> Bool {
+    statesSomethingLasting(message) && message.range(of: #"(?i)\b(fix|add|change|create|make|write|run|test|read|open|update|remove|delete|rename|move|explain|show|find|check|look|build|set|refactor|convert|implement)\b"#, options: .regularExpression) == nil
+}
+
 /// "We" and "this project" mean this folder; anything else is about the user.
 func isAboutProject(_ message: String) -> Bool {
     message.range(of: #"(?i)\b(we|we're|we’re|our|(this|the|my) (project|app|site|repo|game|bot))\b"#, options: .regularExpression) != nil

@@ -40,6 +40,8 @@ private func turn(_ ask: String, _ answer: String) -> [Transcript.Entry] {
     #expect(try mode(base.appendingPathComponent("2026-01.json").path) == 0o600)
     #expect(store.latest(folder: "/one", excluding: "x")?.transcript == chat)
     #expect(store.latest(folder: "/one", excluding: "2026-01") == nil)
+    try store.save(chat, id: "2026-02b", folder: FileManager.default.temporaryDirectory.path)
+    #expect(store.recentFolder() == FileManager.default.temporaryDirectory.path) // /one and /two do not exist
     try Data("broken".utf8).write(to: base.appendingPathComponent("2026-03.json"))
     #expect(store.latest(folder: "/two", excluding: "x")?.id == "2026-02")
 }

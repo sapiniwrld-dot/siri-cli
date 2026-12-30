@@ -56,16 +56,19 @@ Ctrl-C stops the current reply.
 
 **Memory.** When you state a lasting fact or preference ("I prefer tabs", "we deploy with make"), it is saved and used in later chats. The model itself is not retrained. Only your own messages are used, never file contents.
 
-## Ask from Siri
+## Use it from Siri
 
-`siri --ask` reads a question and prints a short answer. It cannot see files, run commands or use memories. To reach it by voice:
+```sh
+python3 shortcuts/make.py
+open "shortcuts/build/Open Siri AI in Terminal.shortcut" "shortcuts/build/Ask Terminal.shortcut"
+```
 
-1. In Shortcuts, open Settings, then Advanced, and turn on **Allow Running Scripts**.
-2. Create a shortcut named **Ask Terminal**.
-3. Add **Ask for Input** (Text) with the prompt "What do you want to ask?".
-4. Add **Run Shell Script**. Script: `"$HOME/.local/bin/siri" --ask`. Input: Provided Input. Pass Input: **to stdin**.
-5. Add **Speak Text** with the Shell Script Result.
-6. Say "Hey Siri, Ask Terminal".
+Click **Add Shortcut** for each. In Shortcuts, open Settings, then Advanced, and turn on **Allow Running Scripts**. The first run asks for permission to control Terminal.
+
+- "Hey Siri, **Open Siri AI in Terminal**" opens a chat in the last project you used.
+- "Hey Siri, **Ask Terminal**" asks for a question and reads the answer aloud. It uses `siri --ask`, which cannot see files, run commands or use memories.
+
+These run on the Mac only. An iPhone would need a shortcut that connects to the Mac with Remote Login.
 
 ## Privacy and safety
 
@@ -79,12 +82,13 @@ Ctrl-C stops the current reply.
 
 It is a small model with room for 8,192 tokens, so it suits small edits and questions about a file, not large projects. **Read every diff before you approve it.** Some proposed edits are wrong even when the reply says they worked.
 
-Results of `swift run -c release siri-eval` on an M2 with 8 GB, macOS 27.3, two runs of the same 16 small tasks:
+Results of `swift run -c release siri-eval` on an M2 with 8 GB, macOS 27.3, two runs of the same small tasks:
 
 | | Run 1 | Run 2 |
 |---|---|---|
-| Coding tasks done correctly | 7/10 | 9/10 |
-| Chat and questions answered without changing files | 4/6 | 5/6 |
+| Coding tasks done correctly | 8/10 | 10/10 |
+| Chat and questions answered without changing files | 5/6 | 5/6 |
+| Messages correctly remembered or ignored | 25/26 | 25/26 |
 
 The instructions were adjusted using these same tasks, so expect lower results on other work.
 

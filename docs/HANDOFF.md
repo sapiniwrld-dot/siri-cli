@@ -19,7 +19,7 @@ Version 1 is complete. Version 2 follows `docs/design-v2.md`:
 
 Version 2 is complete. `docs/design-v3.md` is a proposal: ask the user before building it. Do not use `_ModelDelegationIntent` for Siri; Apple marks it internal.
 
-Only the user can check: the look in a real Terminal window, the "Ask Terminal" shortcut through Siri, and a question with Wi-Fi off.
+Only the user can check: the look in a real Terminal window, the two shortcuts through Siri (built by `shortcuts/make.py`), and a question with Wi-Fi off.
 
 ## Things learned while building
 

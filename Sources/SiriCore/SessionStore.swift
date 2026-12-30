@@ -23,6 +23,19 @@ public struct SessionStore: Sendable {
         try writePrivately(JSONEncoder().encode(Saved(folder: folder, transcript: transcript)), to: directory.appendingPathComponent(id + ".json"))
     }
 
+    /// The folder of the newest saved chat, if it still exists.
+    public func recentFolder() -> String? {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names.filter({ $0.hasSuffix(".json") }).sorted(by: >) {
+            guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
+                  let saved = try? JSONDecoder().decode(Saved.self, from: data)
+            else { continue }
+            var isFolder: ObjCBool = false
+            if FileManager.default.fileExists(atPath: saved.folder, isDirectory: &isFolder), isFolder.boolValue { return saved.folder }
+        }
+        return nil
+    }
+
     /// The newest saved chat for this folder, other than the current one.
     public func latest(folder: String, excluding current: String) -> (id: String, transcript: Transcript)? {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
