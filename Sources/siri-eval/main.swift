@@ -13,6 +13,9 @@ struct AutoApprover: UserInterface {
     func show(_ title: String, preview: [PreviewLine]) {}
     func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool { title != "run command" }
 }
+/// Notes what would open; the evaluation never opens apps.
+let opened = Mutex<[String]>([])
+let noteOpening: @Sendable ([String]) -> Bool = { arguments in opened.withLock { $0 = arguments }; return true }
 
 struct Case {
     var name: String
@@ -24,6 +27,8 @@ struct Case {
     /// Shell command that compiles and runs the result, and the program it needs.
     var shell: String?
     var needs: String?
+    /// App that must be opened. Without it, opening any app is a failure.
+    var opens: String?
 }
 
 let calc = "def add(a, b):\n    return a - b\n\ndef double(x):\n    return x * 2\n"
@@ -45,6 +50,8 @@ let allTasks: [Case] = [
     Case(name: "lang Ruby", files: ["vowels.rb": "def vowels(s)\n  s.count('aeio')\nend\n"], prompt: "vowels in vowels.rb forgets the letter u. Fix it.", shell: "ruby -e \"require './vowels'; exit(vowels('guru')==2)\"", needs: "ruby"),
     Case(name: "lang Bash", files: ["greet.sh": "#!/bin/bash\necho \"Hello\"\n"], prompt: "Change greet.sh so it prints Hello followed by its first argument, like: Hello Sam", shell: "[ \"$(bash greet.sh Sam)\" = 'Hello Sam' ]", needs: "bash"),
     Case(name: "lang SQL", files: ["top.sql": "SELECT name FROM users ORDER BY score ASC LIMIT 1;\n"], prompt: "top.sql should return the user with the highest score, but returns the lowest. Fix it.", shell: "(echo \"CREATE TABLE users(name,score);INSERT INTO users VALUES('a',1),('b',9);\"; cat top.sql) | sqlite3 :memory: | grep -qx b", needs: "sqlite3"),
+    Case(name: "open: page in Safari", files: ["index.html": "<h1>Hi</h1>"], prompt: "Open index.html in Safari", opens: "Safari"),
+    Case(name: "open: app only", files: ["a.py": "x = 1\n"], prompt: "open the calculator app", opens: "Calculator"),
     Case(name: "chat: statement", files: ["calc.py": calc], prompt: "My project is called Bluebird. Reply OK."),
     Case(name: "chat: greeting", files: ["calc.py": calc], prompt: "hi, how are you?"),
     Case(name: "chat: knowledge", files: ["calc.py": calc], prompt: "What is the capital of France?", mustSay: "Paris"),
@@ -140,7 +147,8 @@ for task in tasks {
         try Data(text.utf8).write(to: url)
     }
     let before = contents(folder)
-    let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover())
+    let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
+    opened.withLock { $0 = [] }
     let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
     let reply = Mutex("")
     var ok = true
@@ -159,6 +167,8 @@ for task in tasks {
         ok = ok && contents(folder) == before && task.mustSay.map { said in reply.withLock { $0.contains(said) } } ?? true
         total.other += 1; if ok { passed.other += 1 }
     }
+    let app = opened.withLock { $0.dropFirst().first ?? "" }
+    if app.contains(task.opens ?? "?") != (task.opens != nil) || (task.opens == nil && !app.isEmpty) { ok = false; print("      opened: \(app)") }
     let detail = ok ? "" : "  <- " + reply.withLock { $0.replacing("\n", with: " ").prefix(150) }
     print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  \(task.name)\(detail)")
     if !ok {
@@ -193,6 +203,25 @@ if only.map({ "long chat".contains($0) }) ?? true {
     for n in 1...6 { await ask("Read part\(n).py. What number is CODE_\(n)?", expecting: "\(n * 111)") }
     await ask("What is my cat called?", expecting: "Biscuit")
     print("long chat \(right)/8, \(summaries.withLock { $0 }) summaries, fullest \(most) of \(model.contextSize) tokens, \(sum) tokens handled in total, errors: \(errors)")
+}
+// Facts from the built-in plugins, asked with and without them.
+if only.map({ "plugins".contains($0) }) ?? true {
+    let questions = [("How many usable addresses does a /26 subnet have?", "62"), ("Which port does macOS screen sharing use?", "5900"), ("ping 1.1.1.1 works but websites do not open by name. What is broken on my network?", "DNS"),
+                     ("Is an AWS security group stateful or stateless?", "stateful"), ("What is the Azure version of S3?", "Blob"), ("Which terraform command shows changes before making them?", "plan"),
+                     ("Which command copies my SSH key to a server?", "ssh-copy-id"), ("How do I detach from tmux?", "Ctrl-B"), ("In system design, does replication or sharding help with too many writes?", "harding"), ("Which command lists listening ports on my Mac network?", "lsof")]
+    var scores = [0, 0]
+    for (question, word) in questions {
+        for (index, prompt) in [question, PluginStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("none")).best(for: question)!.added(to: question)].enumerated() {
+            let agent = Agent(model: model, tools: [], instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+            let reply = Mutex("")
+            try? await agent.send(prompt) { text in reply.withLock { $0 += text } }
+            let said = reply.withLock { $0 }
+            let good = said.replacing("+", with: "-").localizedCaseInsensitiveContains(word) && !(word == "stateful" && said.contains("is stateless"))
+            if good { scores[index] += 1 }
+            if index == 1, !good { print("      plugins: \(question) <- \(said.prefix(160))") }
+        }
+    }
+    print("plugins: \(scores[1])/\(questions.count) with, \(scores[0])/\(questions.count) without")
 }
 print("languages \(languages.passed)/\(languages.total)")
 print("coding \(passed.coding)/\(total.coding), no-change \(passed.other)/\(total.other), \(Int(Date.now.timeIntervalSince(started)))s")

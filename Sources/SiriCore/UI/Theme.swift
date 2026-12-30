@@ -15,13 +15,25 @@ struct Theme: Sendable {
     typealias RGB = (r: Double, g: Double, b: Double)
 
     let color: Color
-    static let stops: [RGB] = [(10, 132, 255), (191, 90, 242), (255, 55, 95), (255, 159, 10), (255, 55, 95), (191, 90, 242)]
+    let stops: [RGB]
 
-    init(color: Color) { self.color = color }
+    static func stops(for look: Settings.Look) -> [RGB] {
+        switch look {
+        case .color, .mono: [(10, 132, 255), (191, 90, 242), (255, 55, 95), (255, 159, 10), (255, 55, 95), (191, 90, 242)]
+        case .blue: [(10, 132, 255), (100, 210, 255), (64, 156, 255)]
+        case .purple: [(191, 90, 242), (218, 143, 255), (125, 122, 255)]
+        case .pink: [(255, 55, 95), (255, 130, 170), (255, 90, 130)]
+        case .orange: [(255, 159, 10), (255, 214, 10), (255, 120, 40)]
+        case .green: [(48, 209, 88), (102, 230, 190), (80, 200, 60)]
+        }
+    }
+
+    init(color: Color) { self.color = color; stops = Self.stops(for: .color) }
 
     init(look: Settings.Look) {
         let detected = Self.detect()
         color = look == .mono && detected != .none ? .mono : detected
+        stops = Self.stops(for: look)
     }
 
     static func detect(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Color {
@@ -30,7 +42,7 @@ struct Theme: Sendable {
     }
 
     /// The gradient repeats every 1.0.
-    static func gradient(_ position: Double) -> RGB {
+    func gradient(_ position: Double) -> RGB {
         let scaled = (position - position.rounded(.down)) * Double(stops.count)
         let index = min(Int(scaled), stops.count - 1), part = scaled - Double(index)
         let a = stops[index], b = stops[(index + 1) % stops.count]
@@ -63,7 +75,7 @@ struct Theme: Sendable {
         guard color != .none else { return Line(ansi: safe, width: SiriCore.width(safe)) }
         var out = bold ? "\u{1B}[1m" : "", column = start
         for character in safe {
-            out += code(Self.gradient(Double(column) / Double(max(1, span)) * 0.6 + phase)) + String(character)
+            out += code(gradient(Double(column) / Double(max(1, span)) * 0.6 + phase)) + String(character)
             column += SiriCore.width(character)
         }
         return Line(ansi: out + reset, width: column - start)

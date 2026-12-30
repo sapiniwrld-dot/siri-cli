@@ -83,6 +83,20 @@ public actor Agent {
         try Task.checkCancellation()
     }
 
+    /// Explains finished work and suggests a next step. Uses no tools, so it can
+    /// not change anything, and its own session, so it does not fill the chat.
+    public func talk(about request: String, change: String, news: [String], onText: @Sendable (String) -> Void) async throws {
+        let partner = LanguageModelSession(model: model, instructions: talkInstructions)
+        let facts = "The user asked: \(request.prefix(1_000))\n\nThe change:\n\(trim(change, to: 4_000))" + (news.isEmpty ? "" : "\n\nAfterwards: " + news.joined(separator: "; "))
+        var printed = ""
+        for try await snapshot in partner.streamResponse(to: facts, options: GenerationOptions(maximumResponseTokens: 200)) {
+            try Task.checkCancellation()
+            let piece = newText(in: snapshot.content, after: printed)
+            if !piece.isEmpty { onText(piece) }
+            printed = snapshot.content
+        }
+    }
+
     /// Whether a message is about the project. Without this check the model
     /// sometimes creates files in reply to small talk. Unsure means yes.
     func needsTools(_ prompt: String) async -> Bool {

@@ -1,31 +1,49 @@
 # Handoff
 
-## Prompt to paste into Codex
+## Prompt to continue (Claude Code or Codex)
 
-> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md`, `docs/design.md` and `docs/design-v2.md`. Run `git status`, `git log --oneline` and `swift test` (once a package exists) to see the real state, and keep any uncommitted work. Then continue from "Next step". Follow the design's safety rules, commit locally after each milestone, update `docs/HANDOFF.md`, and do not push.
+> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md` and `docs/design-v3.md`. Run `git status`, `git log --oneline` and `swift test` to see the real state, and keep any uncommitted work. Then do "Next steps" in order. Judge every change to a prompt or tool with `siri-eval`, before and after. Follow the safety rules, commit locally after each step, update this file, and do not push.
 
-## Status
+## Done on 2026-12-30
 
-Version 1 is complete. Version 2 follows `docs/design-v2.md`:
+Version 2: message box at the bottom, menu-bar-style symbol, memory, `siri --ask`, two Siri shortcuts.
 
-- [x] 1. Plan, edit and auto modes
-- [x] 2. Message box at the bottom
-- [x] 3. Theme and symbol. Changed at the user's request: a ring-and-wave symbol like the menu bar one, with `/look color` and `/look mono`
-- [x] 4. Memory
-- [x] 5. `siri --ask` and the shortcut steps
-- [x] 6. Evaluation, README, reinstall
+Version 3 so far:
 
-## Next step
+- [x] Flowing wave while it works; color question on the first start, `/look` later
+- [x] Four modes: Plan, Manual, Edit, Auto
+- [x] Syntax check before a change is shown; files must be read before they are edited
+- [x] Test loop after changes, with up to two fix attempts
+- [x] Pictures of changed web pages in the terminal, `/show` for full size
+- [x] Auto commits finished work; `/commit`; `/push` always asks
+- [x] Spoken replies with `/voice` (off by default)
+- [x] Long chats: old tool results dropped, older turns summarized, one safe retry
+- [x] Text plugins (`SKILL.md`), four built in: architecture, cloud, networking, remote-access
+- [x] `open_app`, always asks
+- [x] After a change it explains the work and suggests a next step, in a separate session (`Agent.talk`)
 
-Version 2 is complete. `docs/design-v3.md` is a proposal: ask the user before building it. Do not use `_ModelDelegationIntent` for Siri; Apple marks it internal.
+## Next steps
 
-Only the user can check: the look in a real Terminal window, the two shortcuts through Siri (built by `shortcuts/make.py`), and a question with Wi-Fi off.
+1. Long chats: the last two evaluations got 4 of 8, an earlier one 7 of 8 (its miss was a faulty check). In the last run it answered "The number is 15" for the first four files. Find the cause first; suspects are the `open_app` tool taking up room, `needsTools`, and normal variation. Run `SIRI_EVAL_ONLY="long chat"` several times on commits before and after.
+2. Test loop: in the last live run the model did not fix `average([])` and blamed the test. An earlier run fixed it. Add evaluation cases.
+3. `Agent.talk` sometimes explains a change wrongly. Add evaluation cases, then improve or shorten it.
+4. IDE access with `siri --acp` (Agent Client Protocol): IntelliJ first, then Xcode, and VS Code through an extension.
+5. Siri AI tool app with `@AppIntent(.tool)`. The user must sign in to Xcode first. Do not use `_ModelDelegationIntent`; Apple marks it internal.
+6. Asked for by the user, needs a decision before building:
+   - Controlling the screen, with permission. It needs macOS Accessibility and Screen Recording permission, and this model makes mistakes on about 2 of 10 small edits. Suggested start: one approved action at a time.
+   - Plugins that run code (MCP servers). Today plugins are text only.
+   - iPhone shortcut over SSH. It needs Remote Login, which only the user should turn on.
+
+Only the user can check: the look in a real Terminal window, the sound of `/voice`, the two shortcuts through Siri, and a question with Wi-Fi off.
 
 ## Things learned while building
 
 - `siri-eval` is the way to judge any change to `Prompt.swift`. Results vary between runs, so run it at least twice. `SIRI_EVAL_ONLY=text` runs matching tasks only.
 - Known weak spots: "My project is called X" can trigger a file creation, general knowledge questions sometimes search the project, and multi-line renames are unreliable.
 - `needsTools` turns tools off for plain chat. Its errors should lean toward allowing tools. A version with more categories blocked real questions, so it was rejected.
+- Asking the coding step to explain itself in 2 or 3 sentences dropped the language tasks from 5/7 to 3/7. Keep its reply to one sentence and talk in a separate session.
+- WebKit content rules do not support `|` in `url-filter`.
+- `swift` commands cannot run inside `sandbox-exec`, so they always ask.
 - The model can generate forever. Keep `maximumResponseTokens` and `Toolbox.maxCalls`.
 - The model ignored a summary placed in the instructions. As a conversation turn it works.
 - The model words memories well but calls every message worth remembering, so `statesSomethingLasting` decides with fixed rules.

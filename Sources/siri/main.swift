@@ -11,6 +11,9 @@ let help = """
 /voice     read replies aloud, or stop
 /commit    save this chat's last changes to git
 /push      send commits to the remote, after asking
+/plugins   list plugins
+/plugin add <folder>   add a plugin, after you check its text
+/plugin remove <name>
 /memory    list what is remembered
 /remember <text>   remember something everywhere
 /forget <number>   remove a memory
@@ -18,7 +21,7 @@ let help = """
 /test <command>   choose the test command, or /test off
 /undo      revert the last file change (not command effects)
 /context   show how full the chat is
-/look color, /look mono   colorful, or black and white
+/look      change the colors
 /exit      quit
 Ctrl-C     stop the reply, clear the box, or quit
 Option-Return adds a line. Up and Down recall messages.
@@ -94,7 +97,11 @@ let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstru
 }
 
 let voice = Voice()
+let plugins = PluginStore()
 let lastReply = Mutex("")
+/// What happened after the last reply: tests, commits, undo.
+let news = Mutex<[String]>([])
+func tell(_ text: String) { news.withLock { $0 = $0.suffix(5) + [text] } }
 
 func reply(to prompt: String) async -> Bool {
     let mode = modes.current
@@ -102,7 +109,13 @@ func reply(to prompt: String) async -> Bool {
     return await interrupts.run {
         do {
             await toolbox.beginRequest()
-            try await agent.send(request(prompt, mode: mode), canRetry: { await !toolbox.acted }, onCompact: { say("Summarizing older messages", .dim) }) {
+            var message = request(prompt, mode: mode)
+            if let plugin = plugins.best(for: prompt) {
+                if chatView { screen.line("Using the \(plugin.name) plugin", .dim) }
+                message = plugin.added(to: message)
+            }
+            message = withNews(news.withLock { let all = $0; $0 = []; return all }, message)
+            try await agent.send(message, canRetry: { await !toolbox.acted }, onCompact: { say("Summarizing older messages", .dim) }) {
                 let piece = $0
                 lastReply.withLock { $0 += piece }
                 if chatView { screen.stream(piece) } else { terminal.write(piece) }
@@ -155,15 +168,14 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
 /// Everything that follows a reply: pictures, tests, git and speech.
 @MainActor func finish(_ prompt: String) async {
     guard chatView else { return }
-    let spoken = lastReply.withLock { $0 }
-    var files = await toolbox.changed, mixed = await toolbox.mixed
+    var spoken = lastReply.withLock { $0 }
+    let files = await toolbox.changed
     if !files.isEmpty {
+        turnChange = ""
+        await noteChanges()
         await showPicture(of: files)
         let passed = await testChanges()
-        files.formUnion(await toolbox.changed)
-        mixed.formUnion(await toolbox.mixed)
-        unsaved.formUnion(files)
-        unsavedMixed.formUnion(mixed)
+        spoken += " " + (await talk(about: prompt))
         unsavedRequest = prompt
         if modes.current == .auto, passed, git.isRepository {
             if unsavedMixed.isEmpty {
@@ -175,6 +187,34 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
         }
     }
     if settings.voice == true { voice.speak(spoken) }
+}
+
+var turnChange = ""
+
+/// Collects what the last reply changed, before the next one resets it.
+@MainActor func noteChanges() async {
+    unsaved.formUnion(await toolbox.changed)
+    unsavedMixed.formUnion(await toolbox.mixed)
+    turnChange += await toolbox.changeText
+}
+
+/// Talks the finished change over with the user. Returns what was said.
+@MainActor func talk(about request: String) async -> String {
+    screen.setActivity("Thinking")
+    let said = Mutex(""), change = turnChange, facts = news.withLock { $0 }
+    _ = await interrupts.run {
+        do {
+            try await agent.talk(about: request, change: change, news: facts) { piece in
+                said.withLock { $0 += piece }
+                screen.stream(piece)
+            }
+        } catch {} // The work is done; only the talk is missing.
+        screen.endStream()
+        return true
+    }
+    let text = said.withLock { $0 }
+    if !text.isEmpty { tell("you told the user: \(text.prefix(500))") }
+    return text
 }
 
 @MainActor func showPicture(of files: Set<String>) async {
@@ -195,12 +235,33 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
     say("/show opens it full size", .dim)
 }
 
+@MainActor func handlePlugin(_ command: String) async {
+    do {
+        if command.hasPrefix("add ") {
+            let path = NSString(string: command.dropFirst(4).trimmingCharacters(in: .whitespaces)).expandingTildeInPath
+            let plugin = try PluginStore.read(URL(fileURLWithPath: path))
+            let agreed = await interrupts.run {
+                await toolbox.ask("add plugin \(plugin.name)", details: plugin.preview, question: "Add this plugin? Its text will guide the assistant.")
+            }
+            guard agreed else { return }
+            try plugins.add(plugin)
+            say("Added \(plugin.name).", .green)
+        } else if command.hasPrefix("remove ") {
+            let name = command.dropFirst(7).trimmingCharacters(in: .whitespaces)
+            try plugins.remove(name)
+            say("Removed \(name).", .dim)
+        } else {
+            say("Use /plugin add <folder> or /plugin remove <name>.")
+        }
+    } catch { say("\(error)", .yellow) }
+}
+
 @MainActor func commit() async {
     guard git.isRepository else { say("This folder is not a git repository. Run git init first.", .yellow); return }
     guard !unsaved.isEmpty else { say("No changes from this chat to commit.", .dim); return }
     let (ok, text) = git.commit(unsaved.sorted(), message: commitMessage(for: unsavedRequest))
     say(ok ? "✓ Committed \(text)" : "Not committed: \(text)", ok ? .green : .yellow)
-    if ok { unsaved = []; unsavedMixed = [] }
+    if ok { tell("the app committed the change"); unsaved = []; unsavedMixed = [] }
 }
 
 @MainActor func push(asked: Bool) async {
@@ -217,6 +278,7 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
     }
     screen.setActivity("Pushing")
     let (ok, text) = git.push()
+    if ok { tell("the app pushed the commits") }
     say(ok ? "✓ Pushed to \(target)" : "Not pushed: \(text)", ok ? .green : .yellow)
 }
 
@@ -231,12 +293,15 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
             say("Tests will not be offered again in this chat. Use /test to run them.", .dim)
             return true
         }
-        if passed { say("✓ Tests passed", .green); return true }
+        if passed { tell("the tests passed"); say("✓ Tests passed", .green); return true }
         guard attempt < 3 else { break }
         say("✗ Tests failed. Looking for a fix (try \(attempt) of 2)", .yellow)
         screen.setActivity("Fixing the tests")
-        guard await reply(to: testFailureRequest(output)), await !toolbox.changed.isEmpty else { break }
+        let fixed = await reply(to: testFailureRequest(output))
+        await noteChanges()
+        guard fixed, await !toolbox.changed.isEmpty else { break }
     }
+    tell("the tests still fail")
     say("The tests still fail. /undo reverts the last change.", .yellow)
     return false
 }
@@ -244,7 +309,7 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
 func runTests() async -> (passed: Bool, output: String)? {
     let result = Mutex<(passed: Bool, output: String)?>(nil)
     _ = await interrupts.run {
-        await toolbox.beginRequest()
+        await toolbox.allowMoreCalls()
         let outcome = await toolbox.runTests()
         result.withLock { $0 = outcome }
         return outcome != nil
@@ -296,6 +361,24 @@ func runTests() async -> (passed: Bool, output: String)? {
     screen.setUsage("")
 }
 
+var awaitsLook = false
+
+@MainActor func askForLook() {
+    guard chatView else { say("Colors: " + Settings.Look.allCases.map(\.rawValue).joined(separator: ", ")); return }
+    screen.line("What color do you want?", .bold)
+    screen.looks()
+    screen.line("Type a number or a name. /look changes it later.", .dim)
+    awaitsLook = true
+}
+
+@MainActor func setLook(_ look: Settings.Look) {
+    settings.look = look
+    settings.choseLook = true
+    if chatView { screen.setLook(look, subtitle: subtitle) }
+    say("\(look.title) it is.", .dim)
+    do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
+}
+
 @MainActor func handle(_ prompt: String) async {
     switch prompt {
     case "/exit", "/quit": exit(0)
@@ -309,6 +392,7 @@ func runTests() async -> (passed: Bool, output: String)? {
         }
     case "/new":
         await agent.reset()
+        news.withLock { $0 = [] }
         await toolbox.beginChat()
         sessionID = SessionStore.newID()
         say("New chat.", .dim)
@@ -326,13 +410,14 @@ func runTests() async -> (passed: Bool, output: String)? {
             let (used, limit) = try await agent.usage()
             say("\(used) of \(limit) tokens in the model's memory now. Older messages are summarized when it fills up, so the chat has no limit.", .dim)
         } catch { say(explain(error), .yellow) }
-    case "/look color", "/look mono", "/look":
-        // Plain /look switches to the other one.
-        settings.look = prompt == "/look" ? (settings.look == .color ? .mono : .color) : prompt == "/look mono" ? .mono : .color
-        if chatView { screen.setLook(settings.look, subtitle: subtitle) }
-        do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
+    case "/look": askForLook()
+    case _ where prompt.hasPrefix("/look "):
+        if let look = Settings.Look(choice: String(prompt.dropFirst(6))) { setLook(look) } else { askForLook() }
     case _ where prompt == "/memory" || prompt.hasPrefix("/remember ") || prompt.hasPrefix("/forget"): await handleMemory(prompt)
     case _ where prompt == "/test" || prompt.hasPrefix("/test "): await handleTest(prompt)
+    case "/plugins":
+        say(plugins.all.map { "\($0.name)\($0.builtIn ? "" : " (added)"): \($0.description)" }.joined(separator: "\n"))
+    case _ where prompt.hasPrefix("/plugin "): await handlePlugin(prompt.dropFirst(8).trimmingCharacters(in: .whitespaces))
     case "/commit": await commit()
     case "/push": await push(asked: true)
     case "/show":
@@ -343,7 +428,7 @@ func runTests() async -> (passed: Bool, output: String)? {
         if settings.voice == true { voice.speak("Voice is on.") }
         say(settings.voice == true ? "Voice is on. Ctrl-C stops it." : "Voice is off.", .dim)
         do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
-    case "/undo": say(await toolbox.undo(), .dim)
+    case "/undo": tell("the user undid the last change"); say(await toolbox.undo(), .dim)
     case _ where prompt.hasPrefix("/") && !prompt.dropFirst().contains("/"): say("Unknown command. Try /help.")
     default:
         if chatView { screen.setActivity("Thinking") }
@@ -364,10 +449,14 @@ if chatView {
         await recallMemories()
     } catch { say("\(error)", .yellow) }
     await showUsage()
+    if settings.choseLook != true { askForLook() }
     for await message in messages {
         voice.stop()
         screen.line("❯ " + message, .bold)
-        await handle(message)
+        let look = awaitsLook ? Settings.Look(choice: message) : nil
+        awaitsLook = false
+        // Anything that is not a color is an ordinary message.
+        if let look { setLook(look) } else { await handle(message) }
     }
 } else {
     while let input = reader.readLine() {

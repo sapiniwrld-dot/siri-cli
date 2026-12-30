@@ -60,6 +60,6 @@ struct WriteFile: Tool {
 
 extension Toolbox {
     nonisolated public var tools: [any Tool] {
-        [ListFiles(toolbox: self), ReadFile(toolbox: self), Search(toolbox: self), EditFile(toolbox: self), WriteFile(toolbox: self), RunCommand(toolbox: self)]
+        [ListFiles(toolbox: self), ReadFile(toolbox: self), Search(toolbox: self), EditFile(toolbox: self), WriteFile(toolbox: self), RunCommand(toolbox: self), OpenApp(toolbox: self)]
     }
 }

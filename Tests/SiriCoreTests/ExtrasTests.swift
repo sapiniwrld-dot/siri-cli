@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SiriCore
 
@@ -71,4 +72,57 @@ private func repository() throws -> (Sandbox, Git) {
 @Test func commitMessagesAreShort() {
     #expect(commitMessage(for: "Fix the\nbug") == "Fix the bug")
     #expect(commitMessage(for: String(repeating: "word ", count: 50)).count == 68)
+}
+
+@Test func pluginsAreReadCheckedAndRemoved() throws {
+    let box = try Sandbox(), store = PluginStore(folder: box.base.appendingPathComponent("plugins"))
+    try box.put("mine/SKILL.md", "---\nname: brew-tips\ndescription: Coffee\nkeywords: coffee, espresso\n---\nUse 18 g.\n")
+    try box.put("mine/run.sh", "echo no")
+    let plugin = try PluginStore.read(box.root.appendingPathComponent("mine"))
+    try store.add(plugin)
+    #expect(store.best(for: "How much coffee?")?.name == "brew-tips")
+    #expect(store.best(for: "Fix the bug in stats.py") == nil)
+    #expect(!FileManager.default.fileExists(atPath: store.folder.appendingPathComponent("brew-tips/run.sh").path))
+    #expect(plugin.added(to: "How much?").hasPrefix("How much?\n"))
+    try store.remove("brew-tips")
+    #expect(store.best(for: "How much coffee?") == nil)
+    #expect(throws: ToolError.self) { try store.remove("cloud") }
+    #expect(throws: ToolError.self) { try store.remove("../..") }
+    for bad in ["no header", "---\nname: ../x\ndescription: d\n---\ntext", "---\nname: a\n---\ntext", "---\nname: a\ndescription: d\n---\n" + String(repeating: "x", count: 5_000)] {
+        #expect(throws: ToolError.self) { try Plugin(markdown: bad) }
+    }
+}
+
+@Test func builtInPluginsFitAndMatch() {
+    let store = PluginStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("no-plugins"))
+    #expect(builtInPlugins.allSatisfy { $0.text.count <= Plugin.maxText })
+    for (message, name) in [("What is a subnet?", "networking"), ("Set up AWS Lambda", "cloud"), ("how do i ssh into my mac", "remote-access"), ("Draw the architecture", "architecture")] {
+        #expect(store.best(for: message)?.name == name)
+    }
+    #expect(store.best(for: "Import the report and support tabs") == nil) // no match inside words
+}
+
+@Test func appsOpenOnlyWithApprovalAndSafeFiles() async throws {
+    let box = try Sandbox(), launched = Mutex<[[String]]>([])
+    try box.put("index.html", "x")
+    try box.put("run.command", "x")
+    func tools(_ answer: Bool, _ mode: Mode) throws -> Toolbox {
+        let workspace = try Workspace(root: box.root.path), modes = ModeSwitch(root: workspace.root)
+        modes.set(mode)
+        return Toolbox(workspace: workspace, ui: FakeUI(answer: answer), modes: modes) { arguments in launched.withLock { $0.append(arguments) }; return true }
+    }
+    #expect(try await tools(false, .auto).openApp("Safari", file: nil) == Toolbox.refusal) // asks even in Auto
+    #expect(try await tools(true, .plan).openApp("Safari", file: nil) == Toolbox.planOnly)
+    let open = try tools(true, .manual)
+    #expect(await open.openApp("Terminal", file: "run.command").contains("could run code"))
+    #expect(await open.openApp("Safari", file: "../outside.html").hasPrefix("Error"))
+    #expect(await open.openApp("No Such App 9", file: nil).contains("No installed app"))
+    #expect(launched.withLock { $0.isEmpty })
+    #expect(await open.openApp("safari", file: "index.html") == "Opened Safari.")
+    #expect(launched.withLock { $0.first?[1].hasSuffix("Safari.app") == true && $0.first?[2].hasSuffix("/index.html") == true })
+}
+
+@Test func newsFollowsTheMessage() {
+    #expect(withNews([], "hi") == "hi")
+    #expect(withNews(["the tests passed"], "hi") == "hi\n\n[Since your last reply: the tests passed]")
 }

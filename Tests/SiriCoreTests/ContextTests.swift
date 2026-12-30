@@ -80,3 +80,12 @@ private func turn(_ ask: String, _ answer: String) -> [Transcript.Entry] {
     #expect(plainText(result[1]).contains("short"))
     #expect(plainText(result[2]).contains("xxx"))
 }
+
+@Test func looksAreChosenByNumberOrName() throws {
+    typealias Look = Settings.Look
+    #expect(Look(choice: "1") == .color && Look(choice: "7") == .mono && Look(choice: " Purple ") == .purple && Look(choice: "black and white") == .mono)
+    #expect(Look(choice: "0") == nil && Look(choice: "8") == nil && Look(choice: "fix the bug") == nil)
+    // Settings from before the question existed still load, and get the question.
+    let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"look":"mono"}"#.utf8))
+    #expect(old.look == .mono && old.choseLook == nil)
+}

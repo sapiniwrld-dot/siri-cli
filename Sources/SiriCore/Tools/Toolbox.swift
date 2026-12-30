@@ -14,6 +14,7 @@ public actor Toolbox {
     var workspace: Workspace
     let ui: any UserInterface
     let modes: ModeSwitch
+    let launch: @Sendable ([String]) -> Bool
     private var calls = 0
     private var returned = 0
     private var room: Int { min(Self.maxOutput, max(800, Self.maxRequestOutput - returned)) }
@@ -25,15 +26,18 @@ public actor Toolbox {
     private var rejected: [URL: Int] = [:]
     /// Files changed since the current request began.
     public private(set) var changed: Set<String> = []
+    /// The changes of the current request as text.
+    public private(set) var changeText = ""
     /// Changed files that already held unsaved work of the user.
     public private(set) var mixed: Set<String> = []
     /// The project's test command, and whether the user has agreed to it.
     public private(set) var testCommand: String?
     var trustsTests = false
 
-    public init(workspace: Workspace, ui: any UserInterface, modes: ModeSwitch? = nil) {
+    public init(workspace: Workspace, ui: any UserInterface, modes: ModeSwitch? = nil, launch: @escaping @Sendable ([String]) -> Bool = launchApp) {
         self.workspace = workspace
         self.ui = ui
+        self.launch = launch
         self.modes = modes ?? ModeSwitch(root: workspace.root)
     }
 
@@ -43,6 +47,7 @@ public actor Toolbox {
         returned = 0
         acted = false
         changed = []
+        changeText = ""
         mixed = []
         rejected = [:]
     }
@@ -51,6 +56,9 @@ public actor Toolbox {
         testCommand = command
         trustsTests = trusted
     }
+
+    /// A new round of tool calls within the same request.
+    public func allowMoreCalls() { calls = 0; returned = 0 }
 
     /// Runs the project's tests. Nil when the user said no.
     public func runTests() -> (passed: Bool, output: String)? {
@@ -223,6 +231,7 @@ public actor Toolbox {
         acted = true
         seen[url] = data
         changed.insert(name)
+        changeText += "\(name)\n" + preview.map(\.text).joined(separator: "\n") + "\n"
         return before == nil ? "Created." : "Edited."
     }
 }

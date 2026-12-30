@@ -87,6 +87,16 @@ public final class Screen: Sendable {
         return zip(theme.symbol(rows: 7), labels).map { theme.text("  ") + $0 + theme.text("  ") + $1 } + [.empty]
     }
 
+    /// The numbered list of looks, each drawn in its own colors.
+    public func looks() {
+        add { _, _ in
+            Settings.Look.allCases.enumerated().map { index, look in
+                let theme = Theme(look: look)
+                return theme.text("  \(index + 1)  ") + theme.glow("●●●●●●", span: 6) + theme.text("  \(look.title)")
+            }
+        }
+    }
+
     /// Shows an image file, scaled to the window.
     public func picture(_ file: URL, title: String) {
         let columns = state.withLock { min(72, $0.columns - 8) }

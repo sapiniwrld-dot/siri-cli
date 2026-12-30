@@ -17,8 +17,23 @@ func writePrivately(_ data: Data, to url: URL) throws {
 
 /// Choices kept between runs.
 public struct Settings: Codable, Sendable {
-    public enum Look: String, Codable, Sendable { case color, mono }
+    /// `color` is all the Siri-like colors; the others shade one color.
+    public enum Look: String, Codable, Sendable, CaseIterable {
+        case color, blue, purple, pink, orange, green, mono
+
+        public var title: String { self == .color ? "Siri colors" : self == .mono ? "Black and white" : rawValue.capitalized }
+
+        /// Understands a number from the list or a name.
+        public init?(choice: String) {
+            let choice = choice.lowercased().trimmingCharacters(in: .whitespaces)
+            if let number = Int(choice), Self.allCases.indices.contains(number - 1) { self = Self.allCases[number - 1]; return }
+            guard let found = Self.allCases.first(where: { $0.rawValue == choice || $0.title.lowercased() == choice }) else { return nil }
+            self = found
+        }
+    }
     public var look = Look.color
+    /// Missing until the user has answered the first question about colors.
+    public var choseLook: Bool? = nil
     /// Whether replies are read aloud.
     public var voice: Bool? = nil
     /// Test commands the user chose, by project folder.
