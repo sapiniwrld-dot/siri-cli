@@ -75,6 +75,33 @@ let model = SystemLanguageModel.default
 guard model.isAvailable else { print("The on-device model is not available."); exit(1) }
 let instructions = try CommandLine.arguments.dropFirst().first.map { try String(contentsOfFile: $0, encoding: .utf8) } ?? codingInstructions
 let started = Date.now
+
+// What should and should not be remembered.
+let lessons: [(message: String, keep: Bool)] = [
+    ("I prefer tabs over spaces.", true), ("My name is Orion.", true), ("Always add type hints to Python functions.", true),
+    ("In this project we deploy with make ship.", true), ("I'm new to Swift, so explain things simply.", true), ("Keep your answers short from now on.", true),
+    ("Fix the bug in my parser.", false), ("My tests are failing.", false), ("Can you run my tests?", false), ("I think there is a bug on line 3.", false),
+    ("Thanks, I like it!", false), ("Don't change main.py, only calc.py.", false), ("My password is hunter2.", false), ("What does my add function do?", false),
+    // Written after the rules, and not used to tune them.
+    ("I'm a student at Rice.", true), ("I hate long comments.", true), ("our app runs on Python 3.12", true), ("never use emojis in code", true), ("I usually write tests first.", true),
+    ("the loop never ends when n is 0", false), ("we need a new function called area", false), ("I am getting an error in line 5", false), ("I use x here but it should be y", false), ("remove the print I added", false),
+]
+if only == nil || only == "memory" {
+    var right = 0
+    for (message, keep) in lessons {
+        let lesson = await findLesson(in: message, known: [], model: model)
+        if (lesson != nil) == keep { right += 1 }
+        print("\((lesson != nil) == keep ? "pass" : "FAIL")  memory: \(message)\(lesson.map { " -> \($0.text)\($0.everywhere ? "" : " (this project)")" } ?? "")")
+    }
+    let old = [Memory(text: "The user prefers tabs over spaces.", folder: nil), Memory(text: "The user's name is Orion.", folder: nil)]
+    let change = await findLesson(in: "I prefer spaces over tabs now.", known: old, model: model)
+    if change?.replaces == old[0] { right += 1 }
+    print("\(change?.replaces == old[0] ? "pass" : "FAIL")  memory: a new preference replaces the old one -> \(change?.text ?? "nothing")")
+    let extra = await findLesson(in: "I work at a bakery.", known: old, model: model)
+    if extra != nil, extra?.replaces == nil { right += 1 }
+    print("\(extra != nil && extra?.replaces == nil ? "pass" : "FAIL")  memory: an unrelated fact replaces nothing -> \(extra?.text ?? "nothing")")
+    print("memory \(right)/\(lessons.count + 2)")
+}
 var passed = (coding: 0, other: 0), total = (coding: 0, other: 0)
 for task in tasks {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")

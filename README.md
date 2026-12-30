@@ -5,15 +5,19 @@ A private coding assistant for the terminal, written in Swift. It runs on the Ap
 **Unofficial.** This is not Siri and is not made or endorsed by Apple. It uses Apple's public FoundationModels framework and has no access to Siri, your Siri chats or your personal data.
 
 ```
-$ cd my-project && siri
-> average() in stats.py returns the wrong result. Fix the bug.
-  read stats.py
+  ❯ average() in stats.py returns the wrong result. Fix the bug.
+  ◌ Reading stats.py
 
-  edit stats.py
-    1  def average(xs):
-  - 2      return sum(xs) / (len(xs) + 1)
-  + 2      return sum(xs) / len(xs)
-  Apply? [y/N]
+  ╭ edit stats.py ───────────────────────────────────╮
+  │   1  def average(xs):                            │
+  │ - 2      return sum(xs) / (len(xs) + 1)          │
+  │ + 2      return sum(xs) / len(xs)                │
+  ╰──────────────────────────────────────────────────╯
+  Apply this change?  y / N
+╭──────────────────────────────────────────────────────╮
+│ ❯ Ask anything                                       │
+╰──────────────────────────────────────────────────────╯
+  ◉ Edit mode · Shift-Tab to switch            12% full
 ```
 
 ## Install
@@ -29,23 +33,47 @@ cp .build/release/siri ~/.local/bin/siri
 
 `siri` starts a chat in the current folder. `siri "question"` answers once.
 
+**Modes.** Shift-Tab switches between them.
+
+| Mode | File changes | Commands |
+|---|---|---|
+| Plan | blocked; replies with a plan | blocked |
+| Edit | asks each time | asks each time |
+| Auto | applied at once, `/undo` reverts them | asks each time |
+
+Auto is not available in your home folder.
+
 | Command | |
 |---|---|
-| `/new` | start a new chat |
-| `/resume` | continue the last saved chat in this folder |
+| `/memory`, `/remember <text>`, `/forget <number>` | see and change what it remembers |
+| `/look color`, `/look mono` | colorful, or black and white |
+| `/new`, `/resume` | start a new chat, or continue the last one in this folder |
 | `/undo` | revert the last file change |
 | `/context` | show how full the chat is |
 | `/exit` | quit |
 
 Ctrl-C stops the current reply.
 
+**Memory.** When you state a lasting fact or preference ("I prefer tabs", "we deploy with make"), it is saved and used in later chats. The model itself is not retrained. Only your own messages are used, never file contents.
+
+## Ask from Siri
+
+`siri --ask` reads a question and prints a short answer. It cannot see files, run commands or use memories. To reach it by voice:
+
+1. In Shortcuts, open Settings, then Advanced, and turn on **Allow Running Scripts**.
+2. Create a shortcut named **Ask Terminal**.
+3. Add **Ask for Input** (Text) with the prompt "What do you want to ask?".
+4. Add **Run Shell Script**. Script: `"$HOME/.local/bin/siri" --ask`. Input: Provided Input. Pass Input: **to stdin**.
+5. Add **Speak Text** with the Shell Script Result.
+6. Say "Hey Siri, Ask Terminal".
+
 ## Privacy and safety
 
 - The model runs on your Mac. There is no account, usage charge or daily limit.
 - File tools work only inside the folder you start in, and skip likely secrets such as `.env` and private keys.
-- Every file change and command needs your `y`.
+- Commands always need your `y`. File changes do too, except in Auto mode.
 - An approved command runs with your full user permissions. It is not limited to the folder, it can use the network, and `/undo` cannot reverse it.
-- Chats, including file text the model read, are saved unencrypted in `~/.siri-cli/sessions`. Only your user can read them. Delete that folder to remove them.
+- Chats, including file text the model read, are saved unencrypted in `~/.siri-cli/sessions`. Only your user can read them. Delete that folder to remove them. Memories are in `~/.siri-cli/memory.json`. Messages that look like they hold a password or key are not remembered.
 
 ## How good is it?
 

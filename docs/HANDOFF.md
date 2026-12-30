@@ -11,13 +11,15 @@ Version 1 is complete. Version 2 follows `docs/design-v2.md`:
 - [x] 1. Plan, edit and auto modes
 - [x] 2. Message box at the bottom
 - [x] 3. Theme and symbol. Changed at the user's request: a ring-and-wave symbol like the menu bar one, with `/look color` and `/look mono`
-- [ ] 4. Memory
-- [ ] 5. `siri --ask` and the shortcut steps
-- [ ] 6. Evaluation, README, reinstall
+- [x] 4. Memory
+- [x] 5. `siri --ask` and the shortcut steps
+- [x] 6. Evaluation, README, reinstall
 
 ## Next step
 
-Step 4, memory. After version 2, the user wants to try letting Siri AI call this app as a tool: a small Mac app with an `@AppIntent(.tool)` intent (Siri AI Developer Preview, macOS 27.3). It must be built in Xcode and signed with a development profile, so the user first signs in to Xcode. Do not use `_ModelDelegationIntent`; Apple marks it internal.
+Version 2 is complete. `docs/design-v3.md` is a proposal: ask the user before building it. Do not use `_ModelDelegationIntent` for Siri; Apple marks it internal.
+
+Only the user can check: the look in a real Terminal window, the "Ask Terminal" shortcut through Siri, and a question with Wi-Fi off.
 
 ## Things learned while building
 
@@ -26,6 +28,8 @@ Step 4, memory. After version 2, the user wants to try letting Siri AI call this
 - `needsTools` turns tools off for plain chat. Its errors should lean toward allowing tools. A version with more categories blocked real questions, so it was rejected.
 - The model can generate forever. Keep `maximumResponseTokens` and `Toolbox.maxCalls`.
 - The model ignored a summary placed in the instructions. As a conversation turn it works.
+- The model words memories well but calls every message worth remembering, so `statesSomethingLasting` decides with fixed rules.
+- Swift regex literals that start with `^` fail to parse inside an array; the memory rules are strings for that reason.
 - Signal handlers must not be defined in `main.swift`; they become main-actor isolated and crash.
 
 ## Spike findings (2026-12-29, M2 with 8 GB, macOS 27.3)

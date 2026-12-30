@@ -10,6 +10,7 @@ public actor Agent {
     private let contextSize: Int
     private let countTokens: TokenCounter
     private var session: LanguageModelSession
+    private var memories: [String] = []
 
     public init(model: any LanguageModel, tools: [any Tool] = [], instructions: String, contextSize: Int, countTokens: @escaping TokenCounter) {
         self.model = model
@@ -26,6 +27,12 @@ public actor Agent {
 
     /// Continues a saved chat, with the current instructions and tools.
     public func resume(_ saved: Transcript) { restart(with: saved) }
+
+    /// Sets what the assistant knows about the user, now and in later chats.
+    public func remember(_ memories: [String]) {
+        self.memories = memories
+        restart(with: session.transcript)
+    }
 
     public func usage() async throws -> (used: Int, limit: Int) {
         (try await countTokens(Array(session.transcript)), contextSize)
@@ -71,7 +78,7 @@ public actor Agent {
 
     /// Replaces older turns with a summary.
     func compact() async throws {
-        let (old, recent) = try await split(turns(in: session.transcript), keeping: contextSize / 4, count: countTokens)
+        let (old, recent) = try await split(turns(in: session.transcript).filter { !isMemoryTurn($0) }, keeping: contextSize / 4, count: countTokens)
         guard !old.isEmpty else { return }
         // About 3 characters per token leaves room for the reply.
         let text = trim(plainText(old.flatMap { $0 }), to: contextSize * 3 / 2)
@@ -84,7 +91,9 @@ public actor Agent {
 
     private func restart(with history: some Sequence<Transcript.Entry>) {
         let fresh = LanguageModelSession(model: model, tools: tools, instructions: instructions)
-        let entries = Array(fresh.transcript) + turns(in: history).flatMap { $0 }
+        // Notes always come first and are never repeated or summarized.
+        let past = turns(in: history).filter { !isMemoryTurn($0) }.flatMap { $0 }
+        let entries = Array(fresh.transcript) + memoryTurn(memories) + past
         session = LanguageModelSession(model: model, tools: tools, transcript: Transcript(entries: entries))
     }
 }

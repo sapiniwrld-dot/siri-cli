@@ -6,6 +6,9 @@ let help = """
 /plan, /edit, /auto   switch mode (or press Shift-Tab)
 /new       start a new chat
 /resume    continue the last saved chat in this folder
+/memory    list what is remembered
+/remember <text>   remember something everywhere
+/forget <number>   remove a memory
 /undo      revert the last file change (not command effects)
 /context   show how full the chat is
 /look color, /look mono   colorful, or black and white
@@ -17,7 +20,7 @@ Option-Return adds a line. Up and Down recall messages.
 let terminal = Terminal()
 let arguments = CommandLine.arguments.dropFirst()
 if arguments.first == "--help" || arguments.first == "-h" {
-    terminal.line("Usage: siri              start a chat\n       siri \"question\"   answer once and exit\n\n\(help)")
+    terminal.line("Usage: siri              start a chat\n       siri \"question\"   answer once and exit\n       siri --ask        read a question from standard input and print a short answer,\n                         without access to files, commands or memories\n\n\(help)")
     exit(0)
 }
 
@@ -25,6 +28,24 @@ let model = SystemLanguageModel.default
 if case .unavailable(let reason) = model.availability {
     terminal.error(explain(reason))
     exit(1)
+}
+if arguments.first == "--ask" {
+    // Used by shortcuts, possibly while the Mac is locked: no tools and no memories.
+    let input = (try? FileHandle.standardInput.read(upToCount: 8_000)) ?? Data()
+    let question = String(decoding: input, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard arguments.count == 1, !question.isEmpty else {
+        terminal.error("Usage: echo \"question\" | siri --ask")
+        exit(2)
+    }
+    let speaker = LanguageModelSession(model: model, instructions: spokenInstructions)
+    do {
+        let options = GenerationOptions(maximumResponseTokens: 300)
+        terminal.line(try await speaker.respond(to: question, options: options).content.trimmingCharacters(in: .whitespacesAndNewlines))
+        exit(0)
+    } catch {
+        terminal.error(explain(error))
+        exit(1)
+    }
 }
 let folder = FileManager.default.currentDirectoryPath
 guard let workspace = try? Workspace(root: folder) else {
@@ -83,6 +104,40 @@ if !arguments.isEmpty {
 
 let store = SessionStore()
 var sessionID = SessionStore.newID()
+var memory: MemoryStore?
+
+@MainActor func recallMemories() async { await agent.remember(memory?.forChat ?? []) }
+
+@MainActor func learn(from message: String) async {
+    guard chatView, memory != nil else { return }
+    screen.setActivity("Learning")
+    guard let lesson = await findLesson(in: message, known: memory!.current, model: model) else { return }
+    do {
+        try memory!.add(lesson.text, everywhere: lesson.everywhere, replacing: lesson.replaces)
+        let place = lesson.everywhere ? "" : " (this project)"
+        say((lesson.replaces.map { "Updated: \($0.text) → " } ?? "Remembered: ") + lesson.text + place, .dim)
+        await recallMemories()
+    } catch { say("\(error)", .yellow) }
+}
+
+@MainActor func handleMemory(_ prompt: String) async {
+    guard memory != nil else { say("Memory is off.", .yellow); return }
+    do {
+        if prompt == "/memory" {
+            let list = memory!.current.enumerated().map { "\($0 + 1). \($1.text)\($1.folder == nil ? "" : " (this project)")" }
+            say(list.isEmpty ? "Nothing remembered yet." : list.joined(separator: "\n"))
+        } else if prompt.hasPrefix("/remember ") {
+            try memory!.add(String(prompt.dropFirst(10)), everywhere: true)
+            say("Remembered.", .dim)
+        } else if let number = Int(prompt.dropFirst(8).trimmingCharacters(in: .whitespaces)) {
+            let old = try memory!.forget(number)
+            say("Forgot: \(old.text). This chat may still mention it; /new starts clean.", .dim)
+        } else {
+            say("Use /forget with a number from /memory.")
+        }
+        await recallMemories()
+    } catch { say("\(error)", .yellow) }
+}
 
 @MainActor func showUsage() async {
     guard chatView, let (used, limit) = try? await agent.usage() else { return }
@@ -122,11 +177,12 @@ var sessionID = SessionStore.newID()
         settings.look = prompt == "/look" ? (settings.look == .color ? .mono : .color) : prompt == "/look mono" ? .mono : .color
         if chatView { screen.setLook(settings.look, subtitle: subtitle) }
         do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
+    case _ where prompt == "/memory" || prompt.hasPrefix("/remember ") || prompt.hasPrefix("/forget"): await handleMemory(prompt)
     case "/undo": say(await toolbox.undo(), .dim)
     case _ where prompt.hasPrefix("/") && !prompt.dropFirst().contains("/"): say("Unknown command. Try /help.")
     default:
         if chatView { screen.setActivity("Thinking") }
-        _ = await reply(to: prompt)
+        if await reply(to: prompt) { await learn(from: prompt) }
         do { try store.save(await agent.transcript, id: sessionID, folder: workspace.root) } catch { say("This chat could not be saved.", .yellow) }
     }
     await showUsage()
@@ -135,6 +191,10 @@ var sessionID = SessionStore.newID()
 
 if chatView {
     screen.start(subtitle: subtitle)
+    do {
+        memory = try MemoryStore(folder: workspace.root)
+        await recallMemories()
+    } catch { say("\(error)", .yellow) }
     await showUsage()
     for await message in messages {
         screen.line("❯ " + message, .bold)

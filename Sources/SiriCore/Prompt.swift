@@ -10,6 +10,11 @@ If the user asks you to change, fix or create something: 1. call read_file. 2. c
 Use run_command only to run or test something. Reply in plain text.
 """
 
+/// For `siri --ask`, which the real Siri can read aloud through a shortcut.
+public let spokenInstructions = """
+You answer questions that will be read aloud. Reply in one to three short sentences of plain text, with no lists, code or symbols. You cannot see files, the web or the current time; say so if the question needs them.
+"""
+
 /// Plan mode is enforced by the tools; this tells the model what to do instead.
 public func request(_ prompt: String, mode: Mode) -> String {
     guard mode == .plan else { return prompt }
