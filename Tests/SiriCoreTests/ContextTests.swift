@@ -70,3 +70,13 @@ private func turn(_ ask: String, _ answer: String) -> [Transcript.Entry] {
     try settings.save(to: url)
     #expect(Settings.load(from: url).look == .mono)
 }
+
+@Test func oldToolResultsAreDroppedButRecentOnesStay() {
+    func read(_ text: String) -> Transcript.Entry { .toolOutput(.init(id: "1", toolName: "read_file", segments: [segment(text)])) }
+    let long = String(repeating: "x", count: 900)
+    let result = droppingOldResults([turn("a", "1") + [read(long)], turn("b", "2") + [read("short")], turn("c", "3") + [read(long)]])
+    #expect(plainText(result[0]).contains("call read_file again"))
+    #expect(plainText(result[0]).contains("User: a\nAssistant: 1"))
+    #expect(plainText(result[1]).contains("short"))
+    #expect(plainText(result[2]).contains("xxx"))
+}

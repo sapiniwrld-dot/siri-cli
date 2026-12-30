@@ -76,6 +76,17 @@ struct Theme: Sendable {
         return glow(frame, span: 1, phase: phase)
     }
 
+    /// A picture drawn with half blocks. Empty when the terminal has no color.
+    func picture(_ pixels: [[RGB]]) -> [Line] {
+        // Pictures keep their colors in the black and white look.
+        let theme = color == .mono ? Theme(color: Self.detect()) : self
+        guard theme.color != .none else { return [] }
+        return stride(from: 0, to: pixels.count - 1, by: 2).map { y in
+            let row = zip(pixels[y], pixels[y + 1]).map { theme.code($0) + theme.code($1, background: true) + "▀" }.joined()
+            return Line(ansi: row + "\u{1B}[0m", width: pixels[y].count)
+        }
+    }
+
     /// Two crossing waves that flow while the model works. Drawn with braille
     /// dots, 8 dots high over two rows, and calm at both ends.
     func waves(columns: Int, time: Double) -> [Line] {

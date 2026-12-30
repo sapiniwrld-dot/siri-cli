@@ -17,6 +17,8 @@ func syntaxProblem(in text: String, name: String) -> String? {
     case "js", "mjs", "cjs": commands = [["node", "--check", "-"], ["node", "--input-type=module", "--check", "-"]]
     case "sh", "bash": commands = [["bash", "-n"]]
     case "zsh": commands = [["zsh", "-n"]]
+    case "c": commands = [["clang", "-fsyntax-only", "-w", "-x", "c", "-"]]
+    case "cpp", "cc", "cxx": commands = [["clang", "-fsyntax-only", "-w", "-std=c++20", "-x", "c++", "-"]]
     case "rb": commands = [["ruby", "-c"]]
     default: return nil
     }

@@ -27,6 +27,19 @@ func split(_ turns: [[Entry]], keeping budget: Int, count: ([Entry]) async throw
     return (Array(turns[..<start]), Array(turns[start...]))
 }
 
+/// Replaces long tool results with a short note, except in the last `recent`
+/// turns. Files can be read again, so this loses little and frees the most room.
+func droppingOldResults(_ turns: [[Entry]], recent: Int = 1) -> [[Entry]] {
+    turns.enumerated().map { index, turn in
+        guard index < turns.count - recent else { return turn }
+        return turn.map { entry in
+            guard case .toolOutput(let output) = entry, plainText([entry], toolLimit: 1_000).count > 300 else { return entry }
+            let note = "[old result removed to save space; call \(output.toolName) again if you need it]"
+            return .toolOutput(.init(id: output.id, toolName: output.toolName, segments: [.text(.init(content: note))]))
+        }
+    }
+}
+
 /// Plain text of a conversation, for the summary request.
 func plainText(_ entries: [Entry], toolLimit: Int = 300) -> String {
     func text(_ segments: [Transcript.Segment]) -> String {

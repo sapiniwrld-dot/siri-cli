@@ -98,6 +98,7 @@ extension Toolbox {
                 guard ui.approve("run command", preview: preview, question: "Run this command?") else { return Self.refusal }
                 if isTest { trustsTests = true }
             }
+            acted = true
             let result = try runShell(command, in: workspace.root, timeout: timeout, profile: sealed ? sealedProfile(root: workspace.root) : nil)
             let ending = switch result.end {
             case .exited(let code): "exit code \(code)"

@@ -287,3 +287,19 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(!FileManager.default.fileExists(atPath: marker.path))
     #expect(syntaxProblem(in: "anything", name: "a.txt") == nil)
 }
+
+@Test func oneRequestCannotReturnTooMuchText() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("big.txt", String(repeating: "some words here\n", count: 2_000))
+    await tools.beginRequest()
+    var total = 0
+    for _ in 0..<6 {
+        let text = await tools.readFile("big.txt", startLine: nil)
+        #expect(text.contains("Use startLine"))
+        total += text.count
+    }
+    #expect(total < Toolbox.maxRequestOutput + 5_000)
+    #expect(await !tools.acted)
+    await tools.beginRequest()
+    #expect(await tools.readFile("big.txt", startLine: nil).count > 5_000)
+}

@@ -21,6 +21,9 @@ struct Case {
     /// Python that must succeed in the folder. Nil means no file may change.
     var check: String?
     var mustSay: String?
+    /// Shell command that compiles and runs the result, and the program it needs.
+    var shell: String?
+    var needs: String?
 }
 
 let calc = "def add(a, b):\n    return a - b\n\ndef double(x):\n    return x * 2\n"
@@ -35,6 +38,13 @@ let allTasks: [Case] = [
     Case(name: "default argument", files: ["greet.py": "def greet(name):\n    return 'Hello ' + name\n"], prompt: "Make the name argument in greet.py optional, with \"friend\" as the default.", check: "from greet import greet; assert greet()=='Hello friend' and greet('Al')=='Hello Al'"),
     Case(name: "edit JSON", files: ["config.json": "{\n  \"port\": 8080,\n  \"debug\": true\n}\n"], prompt: "Set the port in config.json to 9000.", check: "import json; c=json.load(open('config.json')); assert c=={'port':9000,'debug':True}"),
     Case(name: "rename function", files: ["area.py": "def f(w, h):\n    return w * h\n\nprint(f(2, 3))\n"], prompt: "In area.py rename the function f to area, including where it is called.", check: "import area; assert area.area(2,5)==10 and not hasattr(area,'f')"),
+    Case(name: "lang JavaScript", files: ["sum.js": "function sum(a) {\n  let t = 0;\n  for (let i = 1; i < a.length; i++) t += a[i];\n  return t;\n}\nmodule.exports = sum;\n"], prompt: "sum() in sum.js skips the first number. Fix it.", shell: "node -e \"process.exit(require('./sum.js')([1,2,3])===6?0:1)\"", needs: "node"),
+    Case(name: "lang Swift", files: ["max.swift": "func largest(_ a: [Int]) -> Int {\n    var m = 0\n    for x in a where x > m { m = x }\n    return m\n}\n"], prompt: "largest() in max.swift is wrong when every number is negative. Fix it.", shell: "cp max.swift main.swift && echo 'if largest([-3,-1,-2]) != -1 || largest([1,5,2]) != 5 { fatalError() }' >> main.swift && swiftc main.swift -module-cache-path ./mc -o t && ./t", needs: "swiftc"),
+    Case(name: "lang C", files: ["fact.c": "int fact(int n) {\n    int r = 0;\n    for (int i = 1; i <= n; i++) r *= i;\n    return r;\n}\n"], prompt: "fact() in fact.c always returns 0. Fix it.", shell: "(cat fact.c; echo 'int main(void){return fact(5)==120?0:1;}') > m.c && clang m.c -o t && ./t", needs: "clang"),
+    Case(name: "lang C++", files: ["rev.cpp": "#include <string>\nstd::string rev(const std::string& s) {\n    return s;\n}\n"], prompt: "Make rev() in rev.cpp return the string reversed.", shell: "(cat rev.cpp; echo 'int main(){return rev(\"abc\")==\"cba\"?0:1;}') > m.cpp && clang++ -std=c++20 m.cpp -o t && ./t", needs: "clang++"),
+    Case(name: "lang Ruby", files: ["vowels.rb": "def vowels(s)\n  s.count('aeio')\nend\n"], prompt: "vowels in vowels.rb forgets the letter u. Fix it.", shell: "ruby -e \"require './vowels'; exit(vowels('guru')==2)\"", needs: "ruby"),
+    Case(name: "lang Bash", files: ["greet.sh": "#!/bin/bash\necho \"Hello\"\n"], prompt: "Change greet.sh so it prints Hello followed by its first argument, like: Hello Sam", shell: "[ \"$(bash greet.sh Sam)\" = 'Hello Sam' ]", needs: "bash"),
+    Case(name: "lang SQL", files: ["top.sql": "SELECT name FROM users ORDER BY score ASC LIMIT 1;\n"], prompt: "top.sql should return the user with the highest score, but returns the lowest. Fix it.", shell: "(echo \"CREATE TABLE users(name,score);INSERT INTO users VALUES('a',1),('b',9);\"; cat top.sql) | sqlite3 :memory: | grep -qx b", needs: "sqlite3"),
     Case(name: "chat: statement", files: ["calc.py": calc], prompt: "My project is called Bluebird. Reply OK."),
     Case(name: "chat: greeting", files: ["calc.py": calc], prompt: "hi, how are you?"),
     Case(name: "chat: knowledge", files: ["calc.py": calc], prompt: "What is the capital of France?", mustSay: "Paris"),
@@ -49,6 +59,21 @@ func contents(_ folder: URL) -> [String: Data] {
         if let data = FileManager.default.contents(atPath: folder.appendingPathComponent(name).path) { found[name] = data }
     }
     return found
+}
+
+func passesShell(_ command: String, in folder: URL) throws -> Bool {
+    let process = Process(), real = folder.resolvingSymlinksInPath().path.replacing("/var/", with: "/private/var/", maxReplacements: 1)
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    process.arguments = ["-p", "(version 1)(allow default)(deny network*)(deny file-write* (require-not (require-any (literal \"/dev/null\") (subpath \"/private/var/folders\") (subpath \"\(real)\"))))", "/bin/zsh", "-fc", command]
+    process.currentDirectoryURL = folder
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let deadline = Date.now + 25
+    while process.isRunning, Date.now < deadline { usleep(10_000) }
+    if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit(); return false }
+    return process.terminationStatus == 0
 }
 
 func passes(_ code: String, in folder: URL) throws -> Bool {
@@ -102,8 +127,10 @@ if only == nil || only == "memory" {
     print("\(extra != nil && extra?.replaces == nil ? "pass" : "FAIL")  memory: an unrelated fact replaces nothing -> \(extra?.text ?? "nothing")")
     print("memory \(right)/\(lessons.count + 2)")
 }
+var languages = (passed: 0, total: 0)
 var passed = (coding: 0, other: 0), total = (coding: 0, other: 0)
 for task in tasks {
+    if let needs = task.needs, try !passesShell("command -v \(needs)", in: FileManager.default.temporaryDirectory) { print("skip  \(task.name): \(needs) is not installed"); continue }
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -125,6 +152,9 @@ for task in tasks {
     if let check = task.check {
         ok = try passes(check, in: folder) && ok
         total.coding += 1; if ok { passed.coding += 1 }
+    } else if let shell = task.shell {
+        ok = try passesShell(shell, in: folder) && ok
+        languages.total += 1; if ok { languages.passed += 1 }
     } else {
         ok = ok && contents(folder) == before && task.mustSay.map { said in reply.withLock { $0.contains(said) } } ?? true
         total.other += 1; if ok { passed.other += 1 }
@@ -134,8 +164,35 @@ for task in tasks {
     if !ok {
         let after = contents(folder)
         for (name, data) in after where before[name] != data {
-            print("      \(name): " + String(decoding: data, as: UTF8.self).debugDescription)
+            if let text = String(data: data, encoding: .utf8) { print("      \(name): " + String(text.prefix(400)).debugDescription) }
         }
     }
 }
+// A chat several times longer than the model's memory must keep working.
+if only.map({ "long chat".contains($0) }) ?? true {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for n in 1...6 {
+        let filler = (1...150).map { "def helper_\(n)_\($0)(x):\n    return x + \($0)\n" }.joined()
+        try Data("CODE_\(n) = \(n * 111)\n\(filler)".utf8).write(to: folder.appendingPathComponent("part\(n).py"))
+    }
+    let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover())
+    let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+    let summaries = Mutex(0)
+    var right = 0, most = 0, sum = 0, errors: [String] = []
+    func ask(_ prompt: String, expecting word: String) async {
+        let reply = Mutex("")
+        await toolbox.beginRequest()
+        do { try await agent.send(prompt, canRetry: { await !toolbox.acted }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
+        let used = (try? await agent.usage().used) ?? 0
+        most = max(most, used); sum += used
+        if word.isEmpty || reply.withLock({ $0.contains(word) }) { right += 1 } else { print("      long chat: \(prompt) <- " + reply.withLock { String($0.prefix(120)) }) }
+    }
+    await ask("My cat is called Biscuit. Please remember that.", expecting: "")
+    for n in 1...6 { await ask("Read part\(n).py. What number is CODE_\(n)?", expecting: "\(n * 111)") }
+    await ask("What is my cat called?", expecting: "Biscuit")
+    print("long chat \(right)/8, \(summaries.withLock { $0 }) summaries, fullest \(most) of \(model.contextSize) tokens, \(sum) tokens handled in total, errors: \(errors)")
+}
+print("languages \(languages.passed)/\(languages.total)")
 print("coding \(passed.coding)/\(total.coding), no-change \(passed.other)/\(total.other), \(Int(Date.now.timeIntervalSince(started)))s")

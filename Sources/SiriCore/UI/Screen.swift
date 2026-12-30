@@ -87,6 +87,17 @@ public final class Screen: Sendable {
         return zip(theme.symbol(rows: 7), labels).map { theme.text("  ") + $0 + theme.text("  ") + $1 } + [.empty]
     }
 
+    /// Shows an image file, scaled to the window.
+    public func picture(_ file: URL, title: String) {
+        let columns = state.withLock { min(72, $0.columns - 8) }
+        // Pages are 1200 by 800, and a character is about twice as high as wide.
+        guard let colors = pixels(of: file, columns: columns, rows: columns / 3) else { return }
+        add { theme, _ in
+            let rows = theme.picture(colors)
+            return rows.isEmpty ? [] : theme.box(rows, title: title, columns: columns + 4).map { theme.text("  ") + $0 }
+        }
+    }
+
     public func line(_ text: String = "", _ style: Style? = nil) {
         state.withLock { state in
             let theme = state.theme

@@ -19,6 +19,8 @@ func writePrivately(_ data: Data, to url: URL) throws {
 public struct Settings: Codable, Sendable {
     public enum Look: String, Codable, Sendable { case color, mono }
     public var look = Look.color
+    /// Whether replies are read aloud.
+    public var voice: Bool? = nil
     /// Test commands the user chose, by project folder.
     public var tests: [String: String]? = nil
 

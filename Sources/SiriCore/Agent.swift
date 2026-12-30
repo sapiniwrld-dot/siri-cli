@@ -39,31 +39,48 @@ public actor Agent {
     }
 
     /// Sends a prompt and passes each new piece of the reply to `onText`.
-    /// Shortens the chat first when it is nearly full.
-    public func send(_ prompt: String, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
-        if try await countTokens(Array(session.transcript)) > contextSize * 7 / 10 {
-            onCompact()
-            try await compact()
-        }
-        var printed = ""
+    /// Makes room first when needed, so a chat can go on without end.
+    /// `canRetry` says whether sending the prompt a second time is harmless.
+    public func send(_ prompt: String, canRetry: @Sendable () async -> Bool = { false }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
+        try await makeRoom(onCompact: onCompact)
+        let before = session.transcript
         do {
-            // Without a limit the model occasionally repeats itself forever.
-            let options = GenerationOptions(maximumResponseTokens: contextSize / 4, toolCallingMode: await needsTools(prompt) ? .allowed : .disallowed)
-            for try await snapshot in session.streamResponse(to: prompt, options: options) {
-                try Task.checkCancellation()
-                let piece = newText(in: snapshot.content, after: printed)
-                if !piece.isEmpty { onText(piece) }
-                printed = snapshot.content
-            }
-            try Task.checkCancellation()
+            try await stream(prompt, onText: onText)
         } catch let error as LanguageModelError {
-            // Not retried automatically: changes may already have been approved.
-            if case .contextSizeExceeded = error {
-                onCompact()
+            guard case .contextSizeExceeded = error else { throw error }
+            onCompact()
+            guard await canRetry() else {
+                // Changes may already have been approved, so the user decides.
                 try await compact()
+                throw error
             }
-            throw error
+            restart(with: before)
+            try await compact(keeping: 0)
+            try await stream(prompt, onText: onText)
         }
+    }
+
+    /// Above half full, old tool results go. If that is not enough, older turns
+    /// become a summary.
+    func makeRoom(onCompact: @Sendable () -> Void) async throws {
+        guard try await countTokens(Array(session.transcript)) > contextSize / 2 else { return }
+        restart(with: droppingOldResults(turns(in: session.transcript)).flatMap { $0 })
+        guard try await countTokens(Array(session.transcript)) > contextSize / 2 else { return }
+        onCompact()
+        try await compact()
+    }
+
+    private func stream(_ prompt: String, onText: @Sendable (String) -> Void) async throws {
+        var printed = ""
+        // Without a limit the model occasionally repeats itself forever.
+        let options = GenerationOptions(maximumResponseTokens: contextSize / 4, toolCallingMode: await needsTools(prompt) ? .allowed : .disallowed)
+        for try await snapshot in session.streamResponse(to: prompt, options: options) {
+            try Task.checkCancellation()
+            let piece = newText(in: snapshot.content, after: printed)
+            if !piece.isEmpty { onText(piece) }
+            printed = snapshot.content
+        }
+        try Task.checkCancellation()
     }
 
     /// Whether a message is about the project. Without this check the model
@@ -77,8 +94,8 @@ public actor Agent {
     }
 
     /// Replaces older turns with a summary.
-    func compact() async throws {
-        let (old, recent) = try await split(turns(in: session.transcript).filter { !isMemoryTurn($0) }, keeping: contextSize / 4, count: countTokens)
+    func compact(keeping budget: Int? = nil) async throws {
+        let (old, recent) = try await split(turns(in: session.transcript).filter { !isMemoryTurn($0) }, keeping: budget ?? contextSize / 4, count: countTokens)
         guard !old.isEmpty else { return }
         // About 3 characters per token leaves room for the reply.
         let text = trim(plainText(old.flatMap { $0 }), to: contextSize * 3 / 2)

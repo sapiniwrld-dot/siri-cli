@@ -5,6 +5,9 @@ import Foundation
 public actor Toolbox {
     static let maxOutput = 6_000
     static let maxCalls = 15
+    /// Most text all tools together return for one request, so that a request
+    /// that reads many files still fits in the model's memory.
+    static let maxRequestOutput = 14_000
     static let planOnly = "Error: Plan mode is on, so nothing can be changed or run. Reply with a short plan instead."
     static let refusal = "The user refused this. Do not try again. Ask what they want instead."
 
@@ -12,12 +15,18 @@ public actor Toolbox {
     let ui: any UserInterface
     let modes: ModeSwitch
     private var calls = 0
+    private var returned = 0
+    private var room: Int { min(Self.maxOutput, max(800, Self.maxRequestOutput - returned)) }
+    /// Whether this request changed a file or started a command.
+    public var acted = false
     /// Files the model has seen in this chat, with the content it saw.
     private var seen: [URL: Data] = [:]
     /// How often a change to a file was sent back for broken syntax.
     private var rejected: [URL: Int] = [:]
     /// Files changed since the current request began.
     public private(set) var changed: Set<String> = []
+    /// Changed files that already held unsaved work of the user.
+    public private(set) var mixed: Set<String> = []
     /// The project's test command, and whether the user has agreed to it.
     public private(set) var testCommand: String?
     var trustsTests = false
@@ -31,7 +40,10 @@ public actor Toolbox {
     /// Call before each user request: resets the tool-call limit.
     public func beginRequest() {
         calls = 0
+        returned = 0
+        acted = false
         changed = []
+        mixed = []
         rejected = [:]
     }
 
@@ -45,6 +57,11 @@ public actor Toolbox {
         guard let testCommand, modes.current != .plan else { return nil }
         let result = runCommand(testCommand, timeout: 180)
         return result == Self.refusal || result.hasPrefix("[stopped by the user") ? nil : (result.hasPrefix("[exit code 0]"), result)
+    }
+
+    /// Asks the user a yes or no question outside a tool call.
+    public func ask(_ title: String, details: [String], question: String) -> Bool {
+        ui.approve(title, preview: details.map { PreviewLine(text: $0, style: nil) }, question: question)
     }
 
     /// Call when the chat starts over, since the model no longer knows the files.
@@ -61,7 +78,12 @@ public actor Toolbox {
     func attempt(_ work: () throws -> String) -> String {
         calls += 1
         guard calls <= Self.maxCalls else { return "Error: tool limit reached. Stop calling tools and tell the user what is left to do." }
-        do { return try work() } catch { return "Error: \(error)" }
+        do {
+            // `readFile` already fits; this shortens the others. The extra 200 leave its note whole.
+            let result = trim(try work(), to: room + 200)
+            returned += result.count
+            return result
+        } catch { return "Error: \(error)" }
     }
 
     func listFiles(_ path: String?) -> String {
@@ -91,11 +113,11 @@ public actor Toolbox {
             var taken: [String] = [], size = 0
             for line in lines[(first - 1)...] {
                 size += line.count + 1
-                if size > Self.maxOutput, !taken.isEmpty { break }
+                if size > room, !taken.isEmpty { break }
                 taken.append(line)
             }
             let last = first + taken.count - 1
-            let body = trim(taken.joined(separator: "\n"))
+            let body = trim(taken.joined(separator: "\n"), to: room)
             if first == 1, last == lines.count { return body }
             let more = last < lines.count ? " Use startLine \(last + 1) for more." : ""
             return body + "\n[lines \(first)-\(last) of \(lines.count).\(more)]"
@@ -182,7 +204,7 @@ public actor Toolbox {
             rejected[url, default: 0] += 1
             guard rejected[url]! > 2 else {
                 ui.note("Found a syntax error in the change, trying again")
-                throw ToolError("This change was not applied because \(name) would have a syntax error: \(problem)\nCall the tool again with correct text.")
+                throw ToolError("This change was not applied because \(name) would have a syntax error: \(problem)\nCall the tool again with the complete text. If your text was cut off at a double quote, use single quotes instead.")
             }
             broken = true
             preview.append(PreviewLine(text: "WARNING: this change has a syntax error: \(problem.replacing("\n", with: " "))", style: .yellow))
@@ -196,7 +218,9 @@ public actor Toolbox {
         guard try workspace.resolve(path) == url, (try? Data(contentsOf: url)) == before else {
             throw ToolError("\(workspace.relative(url)) changed while waiting for approval. Read it again.")
         }
+        if !changed.contains(name), modes.current == .auto, before != nil, !Git(root: workspace.root).isClean(name) { mixed.insert(name) }
         try workspace.write(data, to: url, replacing: before)
+        acted = true
         seen[url] = data
         changed.insert(name)
         return before == nil ? "Created." : "Edited."

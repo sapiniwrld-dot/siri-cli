@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import FoundationModels
 import SiriCore
 import Synchronization
@@ -7,6 +7,10 @@ let help = """
 /plan, /manual, /edit, /auto   switch mode (or press Shift-Tab)
 /new       start a new chat
 /resume    continue the last saved chat in this folder
+/show      open the last picture full size
+/voice     read replies aloud, or stop
+/commit    save this chat's last changes to git
+/push      send commits to the remote, after asking
 /memory    list what is remembered
 /remember <text>   remember something everywhere
 /forget <number>   remove a memory
@@ -31,6 +35,10 @@ let model = SystemLanguageModel.default
 if case .unavailable(let reason) = model.availability {
     terminal.error(explain(reason))
     exit(1)
+}
+if arguments.first == "--render", arguments.count == 4 {
+    let paths = arguments.dropFirst().map { URL(fileURLWithPath: $0) }
+    exit(await PageRenderer.render(paths[0], in: paths[1], to: paths[2]) ? 0 : 1)
 }
 if arguments.first == "--ask" {
     // Used by shortcuts, possibly while the Mac is locked: no tools and no memories.
@@ -70,8 +78,8 @@ let subtitle = "On-device · " + (workspace.root as NSString).abbreviatingWithTi
 let screen = Screen(modes: modes, look: settings.look) { event in
     switch event {
     case .message(let text): inbox.yield(text)
-    case .interrupt: interrupts.cancel()
-    case .close: exit(0)
+    case .interrupt: voice.stop(); interrupts.cancel()
+    case .close: voice.stop(); exit(0)
     }
 }
 let reader = LineReader()
@@ -85,13 +93,19 @@ let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstru
     if chatView { screen.line(text, style) } else { terminal.line(text, style) }
 }
 
+let voice = Voice()
+let lastReply = Mutex("")
+
 func reply(to prompt: String) async -> Bool {
     let mode = modes.current
+    lastReply.withLock { $0 = "" }
     return await interrupts.run {
         do {
             await toolbox.beginRequest()
-            try await agent.send(request(prompt, mode: mode), onCompact: { say("shortening the chat to make room", .dim) }) {
-                if chatView { screen.stream($0) } else { terminal.write($0) }
+            try await agent.send(request(prompt, mode: mode), canRetry: { await !toolbox.acted }, onCompact: { say("Summarizing older messages", .dim) }) {
+                let piece = $0
+                lastReply.withLock { $0 += piece }
+                if chatView { screen.stream(piece) } else { terminal.write(piece) }
             }
             if chatView { screen.endStream() } else { terminal.line() }
             return true
@@ -132,24 +146,99 @@ var memory: MemoryStore?
 }
 
 var offersTests = true
+var offersPush = true
+let git = Git(root: workspace.root)
+/// Files changed since the last commit made here, for /commit.
+var unsaved: Set<String> = [], unsavedMixed: Set<String> = [], unsavedRequest = ""
+let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent("siri-picture-\(getpid())/page.png")
+
+/// Everything that follows a reply: pictures, tests, git and speech.
+@MainActor func finish(_ prompt: String) async {
+    guard chatView else { return }
+    let spoken = lastReply.withLock { $0 }
+    var files = await toolbox.changed, mixed = await toolbox.mixed
+    if !files.isEmpty {
+        await showPicture(of: files)
+        let passed = await testChanges()
+        files.formUnion(await toolbox.changed)
+        mixed.formUnion(await toolbox.mixed)
+        unsaved.formUnion(files)
+        unsavedMixed.formUnion(mixed)
+        unsavedRequest = prompt
+        if modes.current == .auto, passed, git.isRepository {
+            if unsavedMixed.isEmpty {
+                await commit()
+                if offersPush { await push(asked: false) }
+            } else {
+                say("Not committed: \(unsavedMixed.sorted().joined(separator: ", ")) already had changes of yours. /commit saves everything in it.", .yellow)
+            }
+        }
+    }
+    if settings.voice == true { voice.speak(spoken) }
+}
+
+@MainActor func showPicture(of files: Set<String>) async {
+    guard let page = pageToShow(changed: files, root: workspace.root), let program = Bundle.main.executableURL else { return }
+    screen.setActivity("Taking a picture of \(page)")
+    let process = Process()
+    process.executableURL = program
+    process.arguments = ["--render", workspace.root + "/" + page, workspace.root, pictureFile.path]
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try? FileManager.default.removeItem(at: pictureFile)
+    guard (try? process.run()) != nil else { return }
+    for _ in 0..<240 where process.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+    if process.isRunning { process.terminate() }
+    guard FileManager.default.fileExists(atPath: pictureFile.path) else { say("No picture could be taken of \(page).", .dim); return }
+    screen.picture(pictureFile, title: page)
+    say("/show opens it full size", .dim)
+}
+
+@MainActor func commit() async {
+    guard git.isRepository else { say("This folder is not a git repository. Run git init first.", .yellow); return }
+    guard !unsaved.isEmpty else { say("No changes from this chat to commit.", .dim); return }
+    let (ok, text) = git.commit(unsaved.sorted(), message: commitMessage(for: unsavedRequest))
+    say(ok ? "✓ Committed \(text)" : "Not committed: \(text)", ok ? .green : .yellow)
+    if ok { unsaved = []; unsavedMixed = [] }
+}
+
+@MainActor func push(asked: Bool) async {
+    guard let (target, commits, address) = git.pending() else {
+        if asked { say("Nothing to push, or this branch has no remote branch yet.", .dim) }
+        return
+    }
+    let agreed = await interrupts.run {
+        await toolbox.ask("push to \(target)", details: commits.prefix(15).map { $0 } + (commits.count > 15 ? ["and \(commits.count - 15) more"] : []) + ["To \(address). Others may be able to see it."], question: "Push these commits?")
+    }
+    guard agreed else {
+        if !asked { offersPush = false; say("Pushing will not be offered again in this chat. Use /push.", .dim) }
+        return
+    }
+    screen.setActivity("Pushing")
+    let (ok, text) = git.push()
+    say(ok ? "✓ Pushed to \(target)" : "Not pushed: \(text)", ok ? .green : .yellow)
+}
 
 /// After a change: run the tests, and let the model fix failures, 3 tries at most.
-@MainActor func testChanges() async {
-    guard chatView, offersTests, await !toolbox.changed.isEmpty, await toolbox.testCommand != nil else { return }
+/// Returns false when the tests still fail.
+@MainActor func testChanges() async -> Bool {
+    guard chatView, offersTests, await !toolbox.changed.isEmpty, await toolbox.testCommand != nil else { return true }
     for attempt in 1...3 {
         screen.setActivity("Running the tests")
         guard let (passed, output) = await runTests() else {
             offersTests = false
             say("Tests will not be offered again in this chat. Use /test to run them.", .dim)
-            return
+            return true
         }
-        if passed { say("✓ Tests passed", .green); return }
+        if passed { say("✓ Tests passed", .green); return true }
         guard attempt < 3 else { break }
         say("✗ Tests failed. Looking for a fix (try \(attempt) of 2)", .yellow)
         screen.setActivity("Fixing the tests")
         guard await reply(to: testFailureRequest(output)), await !toolbox.changed.isEmpty else { break }
     }
     say("The tests still fail. /undo reverts the last change.", .yellow)
+    return false
 }
 
 func runTests() async -> (passed: Bool, output: String)? {
@@ -202,8 +291,9 @@ func runTests() async -> (passed: Bool, output: String)? {
 }
 
 @MainActor func showUsage() async {
-    guard chatView, let (used, limit) = try? await agent.usage() else { return }
-    screen.setUsage("\(used * 100 / limit)% full")
+    // No percentage: older messages are summarized, so a chat never fills up.
+    guard chatView else { return }
+    screen.setUsage("")
 }
 
 @MainActor func handle(_ prompt: String) async {
@@ -234,7 +324,7 @@ func runTests() async -> (passed: Bool, output: String)? {
     case "/context":
         do {
             let (used, limit) = try await agent.usage()
-            say("\(used) of \(limit) tokens used (\(used * 100 / limit)%)", .dim)
+            say("\(used) of \(limit) tokens in the model's memory now. Older messages are summarized when it fills up, so the chat has no limit.", .dim)
         } catch { say(explain(error), .yellow) }
     case "/look color", "/look mono", "/look":
         // Plain /look switches to the other one.
@@ -243,12 +333,22 @@ func runTests() async -> (passed: Bool, output: String)? {
         do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
     case _ where prompt == "/memory" || prompt.hasPrefix("/remember ") || prompt.hasPrefix("/forget"): await handleMemory(prompt)
     case _ where prompt == "/test" || prompt.hasPrefix("/test "): await handleTest(prompt)
+    case "/commit": await commit()
+    case "/push": await push(asked: true)
+    case "/show":
+        if FileManager.default.fileExists(atPath: pictureFile.path) { NSWorkspace.shared.open(pictureFile) } else { say("No picture yet. One is taken when a web page changes.", .dim) }
+    case "/voice", "/voice on", "/voice off":
+        settings.voice = prompt == "/voice" ? settings.voice != true : prompt == "/voice on"
+        voice.stop()
+        if settings.voice == true { voice.speak("Voice is on.") }
+        say(settings.voice == true ? "Voice is on. Ctrl-C stops it." : "Voice is off.", .dim)
+        do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
     case "/undo": say(await toolbox.undo(), .dim)
     case _ where prompt.hasPrefix("/") && !prompt.dropFirst().contains("/"): say("Unknown command. Try /help.")
     default:
         if chatView { screen.setActivity("Thinking") }
         if await reply(to: prompt) {
-            await testChanges()
+            await finish(prompt)
             await learn(from: prompt)
         }
         do { try store.save(await agent.transcript, id: sessionID, folder: workspace.root) } catch { say("This chat could not be saved.", .yellow) }
@@ -265,6 +365,7 @@ if chatView {
     } catch { say("\(error)", .yellow) }
     await showUsage()
     for await message in messages {
+        voice.stop()
         screen.line("❯ " + message, .bold)
         await handle(message)
     }
