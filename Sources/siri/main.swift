@@ -5,6 +5,7 @@ import SiriCore
 let help = """
 /help   show this list
 /new    start a new chat
+/undo   revert the last file change (not command effects)
 /exit   quit
 Ctrl-C  stop the current reply, or quit at the prompt
 """
@@ -22,7 +23,14 @@ if case .unavailable(let reason) = model.availability {
     exit(1)
 }
 
-let agent = Agent(model: model, instructions: "You are a helpful assistant in a terminal. Answer briefly in plain text.")
+let reader = LineReader()
+let folder = FileManager.default.currentDirectoryPath
+guard let workspace = try? Workspace(root: folder) else {
+    terminal.error("Cannot open the current folder.")
+    exit(1)
+}
+let toolbox = Toolbox(workspace: workspace, ui: Approver(terminal: terminal, reader: reader))
+let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions)
 
 let interrupts = Interrupts()
 
@@ -44,8 +52,7 @@ if !arguments.isEmpty {
     exit(await reply(to: arguments.joined(separator: " ")) ? 0 : 1)
 }
 
-let reader = LineReader()
-terminal.line("siri (unofficial) · on-device · \(FileManager.default.currentDirectoryPath)", .dim)
+terminal.line("siri (unofficial) · on-device · \(folder)", .dim)
 terminal.line("/help for commands", .dim)
 while true {
     terminal.write("> ", .bold)
@@ -58,6 +65,7 @@ while true {
     case "/new":
         await agent.reset()
         terminal.line("New chat.", .dim)
+    case "/undo": terminal.line(await toolbox.undo(), .dim)
     case _ where prompt.hasPrefix("/"): terminal.line("Unknown command. Try /help.")
     default: _ = await reply(to: prompt)
     }

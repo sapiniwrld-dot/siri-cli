@@ -10,6 +10,7 @@ final class FakeUI: UserInterface {
     let preview = Mutex<[PreviewLine]>([])
     init(answer: Bool = true, onAsk: @escaping @Sendable () -> Void = {}) { self.answer = answer; self.onAsk = onAsk }
     func note(_ text: String) {}
+    func output(_ text: String) {}
     func approve(_ title: String, preview lines: [PreviewLine], question: String) -> Bool {
         asked.withLock { $0.append(title) }
         preview.withLock { $0 = lines }

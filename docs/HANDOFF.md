@@ -9,15 +9,15 @@
 - [x] 1. Go/no-go spike
 - [x] 2. Repo and design
 - [x] 3. Chat
-- [ ] 4. Read-only tools and `Workspace`
-- [ ] 5. Approvals, edit, write, undo
-- [ ] 6. `run_command`
+- [x] 4. Read-only tools and `Workspace`
+- [x] 5. Approvals, edit, write, undo
+- [x] 6. `run_command`
 - [ ] 7. Context compaction and saved sessions
 - [ ] 8. README, install to `~/.local/bin/siri`, 10-task evaluation
 
 ## Next step
 
-Milestones 4 and 5: `Workspace`, file tools, approvals and undo, as described in `docs/design.md`.
+Milestone 7: context compaction, `/context`, saved chats and `/resume`, as described in `docs/design.md`.
 
 ## Spike findings (2026-12-29, M2 with 8 GB, macOS 27.3)
 

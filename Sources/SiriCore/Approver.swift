@@ -8,6 +8,7 @@ public struct PreviewLine: Equatable, Sendable {
 /// How tools talk to the user. Tests use a fake.
 public protocol UserInterface: Sendable {
     func note(_ text: String)
+    func output(_ text: String)
     func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool
 }
 
@@ -21,6 +22,10 @@ public struct Approver: UserInterface {
     }
 
     public func note(_ text: String) { terminal.line("  " + text, .dim) }
+
+    public func output(_ text: String) {
+        for line in text.split(whereSeparator: \.isNewline) { terminal.line("  │ " + line, .dim) }
+    }
 
     public func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool {
         terminal.line("\n  " + title, .bold)
