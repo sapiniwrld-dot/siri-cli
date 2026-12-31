@@ -92,6 +92,14 @@ These run on the Mac only. An iPhone would need a shortcut that connects to the 
 { "agent_servers": { "siri-cli": { "command": "/full/path/to/siri", "args": ["--acp"], "env": {} } } }
 ```
 
+For VS Code and Cursor, install the third-party "ACP Client" extension and put the same entry in the setting `acp.agents`:
+
+```json
+"acp.agents": { "siri-cli": { "command": "/full/path/to/siri", "args": ["--acp"], "env": {} } }
+```
+
+Xcode 27 has Settings > Intelligence > Add an Agent; use the full path and the argument `--acp`.
+
 Changes and commands ask for approval in the editor, following the same modes. The test loop, git and explanations are only in the terminal. Tested with a script, not yet inside an editor.
 
 ## Privacy and safety

@@ -7,12 +7,9 @@
 > The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. First target: 10 of 10 files in the "big" evaluation, repeatedly.
 >
 > Then go on in order:
-> 1. Finish step 0 B below. Build with `swift build -c release`, then run `SIRI_EVAL_TRACE=1 SIRI_EVAL_ONLY=big caffeinate -i .build/release/siri-eval` at least three times. Read the trace and find the cause before changing code. Change one thing at a time.
-> 2. Run the whole `siri-eval` once and compare with the numbers in step 0.
-> 3. Measure C, the direct replies, against `Prompt.swift` from `cebdc46`: `SIRI_EVAL_ONLY=direct`, then `talk`, then the coding tasks. Keep it only if replies get shorter and the scores do not drop.
-> 4. Install with `cp .build/release/siri ~/.local/bin/siri`. Then connect the editors, see step 4 of "Next steps".
-> 5. Speed: use the traces to find parts that take long without a change.
-> 6. Go on with the numbered list at the end of step 0.
+> 1. Do the numbered list at the end of step 0. Judge each change with `siri-eval`, before and after: build with `swift build -c release`, then `SIRI_EVAL_TRACE=1 SIRI_EVAL_ONLY=<part> caffeinate -i .build/release/siri-eval`. A whole run takes about 7 minutes. Read the trace and find the cause before changing code. Change one thing at a time.
+> 2. Install each finished step with `cp .build/release/siri ~/.local/bin/.siri.new && mv -f ~/.local/bin/.siri.new ~/.local/bin/siri`.
+> 3. Speed: use the traces to find parts that take long without a change.
 >
 > Rules: tests first for tools, path checks and approvals. Never weaken the safety rules in `docs/design.md`; a "no" from the user always stops the work. Retries need a limit. Run one `siri-eval` at a time and build nothing while it runs. Do not trust the model when it says it is done; the app must check. Report real scores, including bad ones. The repository is public: check for private data, then commit, push to `origin/main` and update this file after each step. Use short answers and simple words.
 
@@ -36,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. Committed as it stands, but C is not measured.** All 124 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next.** All 124 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -52,12 +49,22 @@ Version 3 so far:
    Causes, from the traces: told only to "make the change", the model typed the changed file as its reply; in the first part it read up to ten files at once and ran out of memory or tool calls; it sent `edit_file` and a badly retyped `write_file` at the same moment. A file now counts as done only when the app saw it change; otherwise it gets 2 turns, or 3 after an error, and is then named for the user to check.
    Limits: `firstPart` needs a change request with "all", "every", "each" or "both" and at least three named files, and nothing else to do (`oneByOne`). Other big requests still start with everything at once and go on only after they run out of room; no evaluation covers them yet. The failure after 1 part from the earlier notes did not come back in 20 runs and is unexplained; a refused `run_command` is the likely reason, because it ends the request on purpose.
 
-   **C. Direct replies. Written, not measured.** `Prompt.swift`: answer first, no greeting, recap or buzzwords, change only what was asked. Adapted from the caveman plugin (Apache-2.0). Compare with the old `Prompt.swift` from `cebdc46`: `SIRI_EVAL_ONLY=direct` (correct, fluff, words), `talk`, and the coding tasks. Keep it only if replies get shorter and the scores do not drop.
+   **C. Direct replies. Measured on 2026-12-31, half of it kept.** Alternating runs with the same code, only `Prompt.swift` swapped:
+
+   | | Old wording | New wording |
+   |---|---|---|
+   | `direct`, right answers in 4 runs | 29 of 48, about 14 words | 26 of 48, about 9 words |
+   | `talk` in 4 runs | 84 of 96, about 36 words | 83 of 96, about 23 words |
+   | coding, languages in 2 runs | 16 of 20, 12 of 14 | 17 of 20, 11 of 14 |
+   | long chat in 2 runs | 8 and 8 of 8 | 8 and 2 of 8 |
+
+   `talkInstructions` keeps the new wording. `codingInstructions` went back to the wording of `cebdc46`: with the new one the model once answered six questions about files without reading them, all wrong.
+   Weak in both: general questions such as "What does git stash do?" often end in "not found in the project". "several: two files" failed in all 4 full runs, because `cart.py` kept the old name after a rename.
 
    Then, in this order:
-   1. Run the whole `siri-eval` again, because B changes every request. Add an evaluation for a big request that is not the same change in many files.
-   2. Measure C.
-   3. Install to `~/.local/bin/siri`. The copy there is older than `--acp`, so no editor can use it yet.
+   1. Add an evaluation for a big request that is not the same change in many files, and make it work.
+   2. Done 2026-12-31: C measured.
+   3. Done 2026-12-31: installed to `~/.local/bin/siri`; approving and rejecting a change through `--acp` works with the installed copy.
    4. After a rename, name the files that still use the old name.
    5. `AGENTS.md` support and `/review`, see `docs/design-v4.md`. It also lists ideas from Agent S.
    6. Encryption, asked for by the user on 2026-12-31. Today chats and memories are plain text that only the user can read, and they hold file text the model read. Encrypt them with AES-GCM from CryptoKit, which also shows when a file was changed, and keep the key in the Keychain. Decide before building: what happens to old plain files, what happens when the key is gone (say so, never delete), and whether the Keychain asks again after each unsigned build. It does not protect against a program that already runs as the user.
@@ -67,7 +74,7 @@ Version 3 so far:
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
 3. Done 2026-12-30. Eight explanation cases in `siri-eval`, three times each: 19 of 48 before, 44 of 48 after. Much of the gain is that it now ends with an offer it can carry out. Still weak: after a rename it often offers to update a call that the change already updated, which the checks do not count.
-4. Started 2026-12-30: `siri --acp` works with the real model from a script, both approving and rejecting a change (`ACP.swift`, `ACPTests.swift`). Next: try it in IntelliJ through `~/.jetbrains/acp.json` (the user must do this), then VS Code through an extension. The "ACP Client" extension (`formulahendry.acp-client`) runs custom agents from the setting `acp.agents` in VS Code and Cursor. Xcode 27 accepts custom agents under Settings > Intelligence > Add an Agent, according to the guides of other agents; not tried with this one. Not included yet: loading old chats, native diffs, the test loop.
+4. Started 2026-12-30: `siri --acp` works with the real model from a script, both approving and rejecting a change (`ACP.swift`, `ACPTests.swift`). Registered on this Mac on 2026-12-31 for IntelliJ in `~/.jetbrains/acp.json`, and for VS Code and Cursor in the setting `acp.agents`. Next: the user tries it inside each editor. The "ACP Client" extension (`formulahendry.acp-client`) runs custom agents from the setting `acp.agents` in VS Code and Cursor. Xcode 27 accepts custom agents under Settings > Intelligence > Add an Agent, according to the guides of other agents; not tried with this one. Not included yet: loading old chats, native diffs, the test loop.
 5. Siri AI tool app with `@AppIntent(.tool)`. The user must sign in to Xcode first. Do not use `_ModelDelegationIntent`; Apple marks it internal.
 6. Asked for by the user, needs a decision before building:
    - Controlling the screen, with permission. It needs macOS Accessibility and Screen Recording permission, and this model makes mistakes on about 2 of 10 small edits. Suggested start: one approved action at a time.
