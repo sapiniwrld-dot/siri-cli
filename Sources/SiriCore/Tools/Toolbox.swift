@@ -25,6 +25,8 @@ public actor Toolbox {
     private var rejected: [URL: Int] = [:]
     /// How often a change to a file was sent back for removing existing functions.
     private var warned: [URL: Int] = [:]
+    /// How often a change to a file was sent back for repeating existing functions.
+    private var repeated: [URL: Int] = [:]
     private var mayRemove = false
     /// What this request did, for a fresh session that continues it.
     var log: [String] = []
@@ -44,6 +46,10 @@ public actor Toolbox {
     private var failed: [String] = []
     private var refused = false
     private var rounds = 0
+    /// How often the file in focus had a turn without being changed.
+    private var tries = 0
+    /// Whether the request is the same change in many files and nothing else.
+    private var oneByOne = false
     private var outOfCalls = false
     /// Set after the memory was full: less text per part.
     private var small = false
@@ -75,11 +81,16 @@ public actor Toolbox {
         // "Do not touch b.py" names a file that has to stay as it is.
         let excludes = request.contains(/\b(?:don'?t|don’t|do not|not|never|except|without|leave|only|unlike|like)\b/.ignoresCase())
         wantsChange = request.contains(/\b(?:chang|fix|add|renam|set|replac|updat|mak|convert|edit|improv|refactor|translat)/.ignoresCase())
-        let hasFileName = wantsChange && !excludes && request.contains(/\w\.\w/)
+        // "Do all files need a change?" is a question; "Can you change them?" is not.
+        let asks = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") && !request.contains(/^\s*(?:can|could|would|will|please)\b/.ignoresCase())
+        let hasFileName = wantsChange && !excludes && !asks && request.contains(/\w\.\w/)
         named = hasFileName ? namedFiles(in: request, files: (try? workspace.resolve(".")).map { workspace.files(under: $0).paths.map(workspace.relative) } ?? []) : []
         sweeping = request.contains(/\b(?:all|every|each|both)\b/.ignoresCase())
+        let more = request.contains(/\b(?:creat|new file|then|run|test|delet|mov|cop|merg|split|commit)/.ignoresCase())
+        oneByOne = sweeping && !more && named.count >= 3
         held = false
         focus = nil
+        tries = 0
         settled = []
         failed = []
         touched = []
@@ -95,6 +106,7 @@ public actor Toolbox {
         mixed = []
         rejected = [:]
         warned = [:]
+        repeated = [:]
     }
 
     public func setTestCommand(_ command: String?, trusted: Bool) {
@@ -102,29 +114,57 @@ public actor Toolbox {
         trustsTests = trusted
     }
 
+    /// What to add to the request before the first part. The same change in many
+    /// files goes one file at a time from the start: left to itself, the model
+    /// reads them all at once and runs out of memory or tool calls.
+    public func firstPart() -> String? {
+        guard oneByOne, modes.current != .plan, let first = named.first else { return nil }
+        focus = first
+        startPart()
+        ui.note("Working on \(named.count) files, one at a time")
+        return turn(for: first, done: "")
+    }
+
+    /// Naming the tools matters: told only to "make the change", the model typed
+    /// the whole changed file as its reply.
+    private func turn(for name: String, done: String, again: Bool = false) -> String {
+        "[Work only on \(name) now; the app takes care of the other files." + (done.isEmpty ? "" : " Done so far, do not do it again:\n\(done)\n")
+            + (again ? " \(name) is not changed yet." : "")
+            + " 1. call read_file on \(name). 2. call edit_file with only the lines that change. Never write the file in your reply. Then reply with one short sentence.]"
+    }
+
     /// Called when the model stopped. A request that ran out of memory or tool
     /// calls, or that missed files it names, goes on in a fresh session.
     public func resume(interrupted: Bool) -> Resume {
         if refused { return interrupted ? .stop : .done }
         if let focus, !changed.contains(focus) {
-            // Every file gets one session of its own, so this always ends.
+            // The model may say that it is done, but the file did not change. It
+            // gets a few turns at most, so this always ends.
+            tries += 1
+            let trouble = interrupted || outOfCalls || !failures.isEmpty
+            if tries < (trouble ? 3 : 2) {
+                startPart()
+                ui.note("\(focus) is not changed yet, trying again")
+                return .with(turn(for: focus, done: "", again: true))
+            }
             settled.insert(focus)
-            if interrupted || !failures.isEmpty { failed.append(focus) }
+            failed.append(focus)
         }
         // The model often says that it is done after the first few files. A file
         // that was only read may be a reference, unless all files are meant.
         // One that was read before the memory was full may still need its change.
         if interrupted || outOfCalls { sweeping = true }
-        let missed = changed.isEmpty ? [] : named.filter { !changed.contains($0) && !settled.contains($0) && (sweeping || !touched.contains($0)) }
+        let missed = changed.isEmpty && focus == nil ? [] : named.filter { !changed.contains($0) && !settled.contains($0) && (sweeping || !touched.contains($0)) }
         let done = trim(log.joined(separator: "\n"), to: missed.isEmpty ? 4_000 : 1_500)
         if let next = missed.first {
             focus = next
+            tries = 0
             startPart()
             ui.note("Continuing with \(next), \(missed.count) left")
-            return .with("[Work only on \(next) now; the app takes care of the other files. Done so far, do not do it again:\n\(done)\nRead \(next). If the request needs a change in it, make that change. Then stop.]")
+            return .with("[Work only on \(next) now; the app takes care of the other files. Done so far, do not do it again:\n\(done)\n1. call read_file on \(next). 2. call edit_file with only the lines that change. Never write the file in your reply. Then reply with one short sentence.]")
         }
         if focus != nil {
-            if !failed.isEmpty { ui.note("Not done, please check: \(failed.joined(separator: ", "))") }
+            if !failed.isEmpty { ui.note("Not changed, please check: \(failed.joined(separator: ", "))") }
             return .done
         }
         guard interrupted || outOfCalls && (!log.isEmpty || held) else { return .done }
@@ -203,6 +243,8 @@ public actor Toolbox {
     func listFiles(_ path: String?) -> String {
         attempt {
             let url = try workspace.resolve(path.flatMap { $0.isEmpty ? nil : $0 } ?? ".")
+            // "No files." made the model list the same file again and again.
+            if (try? workspace.data(at: url)) != nil { return "\(workspace.relative(url)) is a file. Call read_file to see it." }
             ui.note("Listing \(workspace.relative(url))")
             let (files, complete) = workspace.files(under: url)
             if files.isEmpty { return "No files." }
@@ -280,6 +322,8 @@ public actor Toolbox {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
             try requireTurn(name)
+            // What the model writes fills its memory as well.
+            returned += oldText.count + newText.count
             let before = try workspace.data(at: url)
             try requireSeen(url, before)
             let raw = try workspace.text(before, name: name)
@@ -314,8 +358,13 @@ public actor Toolbox {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
             try requireTurn(name)
+            returned += content.count
+            // After a correct edit the model sometimes types the whole file again, with mistakes.
+            if focus == name, changed.contains(name) { throw ToolError("\(name) is already changed. Use edit_file if one more line has to change; otherwise stop and reply with one short sentence.") }
             var info = stat()
             let before = lstat(url.path, &info) == 0 ? try workspace.data(at: url) : nil
+            // It also sends both calls at once. A retry may replace the file, in case editing does not work.
+            if focus == name, before != nil, tries == 0 { throw ToolError("\(name) exists, so do not write it again. Call edit_file with only the lines that change.") }
             if let before { try requireSeen(url, before) }
             let old = try before.map { try workspace.text($0, name: name) } ?? ""
             guard before == nil || old != content else { throw ToolError("\(name) already has this content.") }
@@ -366,6 +415,17 @@ public actor Toolbox {
             }
             doubtful = true
             preview.append(PreviewLine(text: "WARNING: this change removes \(names)", style: .yellow))
+        }
+        let twice = repeatedDefinitions(in: old ?? "", replaced: replaced, replacement: replacement)
+        if twice.count > 1 {
+            let names = twice.prefix(5).joined(separator: ", ")
+            repeated[url, default: 0] += 1
+            guard repeated[url]! > 2 else {
+                ui.note("The change would add \(names) a second time, trying again")
+                throw ToolError("This change was not applied because newText repeats \(names), which \(name) already has outside oldText. newText must hold only the lines that take the place of oldText.")
+            }
+            doubtful = true
+            preview.append(PreviewLine(text: "WARNING: this change adds \(names) a second time", style: .yellow))
         }
         if modes.current.appliesChanges, !doubtful {
             ui.show(title, preview: preview)
@@ -440,15 +500,26 @@ func trim(_ text: String, to limit: Int = Toolbox.maxOutput) -> String {
 /// Functions and types whose name and first line of code are both gone. A renamed
 /// one keeps its code, so it does not count.
 func lostDefinitions(from old: String, to new: String) -> [String] {
-    func definitions(in text: String) -> [(name: String, code: String)] {
-        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        return lines.enumerated().compactMap { index, line in
-            guard let match = line.firstMatch(of: /^(?:(?:export|default|public|private|fileprivate|internal|open|static|final|override|mutating|async|pub)\s+)*(?:def|func|function|fn|class|struct|enum)\s+([A-Za-z_]\w*)/) else { return nil }
-            return (String(match.1), lines[(index + 1)...].first { !$0.isEmpty } ?? "")
-        }
-    }
     let kept = Set(definitions(in: new).map(\.name)), code = Set(new.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
     return definitions(in: old).filter { !kept.contains($0.name) && ($0.code.isEmpty || !code.contains($0.code)) }.map(\.name)
+}
+
+/// Each function or type with the first line of code after its name.
+private func definitions(in text: String) -> [(name: String, code: String)] {
+    let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    return lines.enumerated().compactMap { index, line in
+        guard let match = line.firstMatch(of: /^(?:(?:export|default|public|private|fileprivate|internal|open|static|final|override|mutating|async|pub)\s+)*(?:def|func|function|fn|class|struct|enum)\s+([A-Za-z_]\w*)/) else { return nil }
+        return (String(match.1), lines[(index + 1)...].first { !$0.isEmpty } ?? "")
+    }
+}
+
+/// Functions and types that a change would add although the same ones stay in the
+/// file: the model sometimes replaces one line with a copy of the whole file.
+func repeatedDefinitions(in old: String, replaced: String, replacement: String) -> [String] {
+    func key(_ item: (name: String, code: String)) -> String { item.name + "\n" + item.code }
+    var staying = Set(definitions(in: old).map(key))
+    staying.subtract(definitions(in: replaced).map(key))
+    return definitions(in: replacement).filter { staying.contains(key($0)) }.map(\.name)
 }
 
 /// The project files a request names: by path, by name, or as a numbered range

@@ -462,10 +462,17 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     _ = await tools.editFile("a.txt", oldText: "one", newText: "two")
     guard case .with(let note) = await tools.resume(interrupted: false) else { Issue.record("forgets b.txt"); return }
     #expect(note.contains("only on b.txt"))
+    // Without the tool names the model types the new file as its reply.
+    #expect(note.contains("read_file") && note.contains("edit_file"))
     // The finished file stays as it is while b.txt has its turn.
     _ = await tools.readFile("a.txt", startLine: nil)
     #expect(await tools.editFile("a.txt", oldText: "two", newText: "six").contains("Work only on b.txt"))
-    #expect(await tools.resume(interrupted: true) == .done) // one turn per file, no error
+    // Not changed yet: a few more turns, then an end without an error.
+    for _ in 1...2 {
+        guard case .with(let again) = await tools.resume(interrupted: true) else { Issue.record("gives up on b.txt"); return }
+        #expect(again.contains("b.txt is not changed yet") && again.contains("edit_file"))
+    }
+    #expect(await tools.resume(interrupted: true) == .done)
     #expect(box.get("a.txt") == "two\n")
 }
 
@@ -539,4 +546,62 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
 @Test func packagesImportByFullPath() {
     let other = [(path: "app/__init__.py", text: ""), (path: "app/b.py", text: "def helper():\n    return 1\n")]
     #expect(missingImports(in: "helper()\n", name: "app/a.py", others: other) == ["from app.b import helper"])
+}
+
+@Test func theSameChangeInManyFilesGoesOneByOneFromTheStart() async throws {
+    let box = try Sandbox(), tools = try box.toolbox(), names = ["a.txt", "b.txt", "c.txt"]
+    for name in names { try box.put(name, "one\n") }
+    await tools.beginRequest("Change one to two in all files: a.txt, b.txt and c.txt")
+    var note = try #require(await tools.firstPart())
+    for (index, name) in names.enumerated() {
+        #expect(note.contains("only on \(name)") && note.contains("edit_file"))
+        // Others have to wait, and a typed copy replaces the file neither before nor after the edit.
+        _ = await tools.readFile(name, startLine: nil)
+        #expect(await tools.writeFile(name, content: "tow\n").contains("edit_file"))
+        #expect(await tools.editFile(names[(index + 1) % 3], oldText: "one", newText: "six").contains("Work only on \(name)"))
+        #expect(await tools.editFile(name, oldText: "one", newText: "two") == "Edited.")
+        #expect(await tools.writeFile(name, content: "tow\n").contains("already changed"))
+        let next = await tools.resume(interrupted: false)
+        if index == 2 { #expect(next == .done) } else if case .with(let text) = next { note = text } else { Issue.record("stops early") }
+    }
+    #expect(names.allSatisfy { box.get($0) == "two\n" })
+}
+
+@Test func otherRequestsStartAsUsual() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    for name in ["a.txt", "b.txt", "c.txt"] { try box.put(name, "one\n") }
+    for request in ["Do all files a.txt, b.txt and c.txt need a change?", "Change a.txt to match b.txt and c.txt", "Change all of a.txt and b.txt", "Change all of a.txt, b.txt, c.txt, then create d.txt", "Read all of a.txt, b.txt, c.txt", "Change all but not a.txt, b.txt, c.txt"] {
+        await tools.beginRequest(request)
+        #expect(await tools.firstPart() == nil, "\(request)")
+    }
+}
+
+@Test func aFileThatNeverChangesDoesNotHoldUpTheOthers() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    for name in ["a.txt", "b.txt", "c.txt"] { try box.put(name, "one\n") }
+    await tools.beginRequest("Change one to two in all of a.txt, b.txt and c.txt")
+    _ = await tools.firstPart()
+    #expect(await tools.writeFile("new.txt", content: "x\n") == "Created.") // new files are fine
+    var parts = 1
+    while case .with = await tools.resume(interrupted: false) { parts += 1; try #require(parts < 20) }
+    #expect(parts == 6) // two turns each
+}
+
+@Test func aCopyOfOtherFunctionsIsNotPutInPlaceOfOneLine() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    let rest = "\ndef first(x):\n    return x\n\ndef a(x):\n    return x + 1\n\ndef b(x):\n    return x + 2\n"
+    try box.put("n.py", "LIMIT = 10\n" + rest)
+    _ = await tools.readFile("n.py", startLine: nil)
+    let answer = await tools.editFile("n.py", oldText: "LIMIT = 10", newText: "LIMIT = 25\n\ndef a(x):\n    return x + 1\n\ndef b(x):\n    return x + 2\n\nLAST = 1")
+    #expect(answer.contains("repeats a, b"))
+    #expect(box.get("n.py") == "LIMIT = 10\n" + rest)
+    #expect(await tools.editFile("n.py", oldText: "LIMIT = 10", newText: "LIMIT = 25") == "Edited.")
+    // Two types may well have the same method.
+    #expect(repeatedDefinitions(in: "class A:\n    def close(self):\n        pass\n", replaced: "", replacement: "class B:\n    def close(self):\n        pass\n") == ["close"])
+}
+
+@Test func listingAFileSaysWhatItIs() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.txt", "one\n")
+    #expect(await tools.listFiles("a.txt").contains("Call read_file"))
 }

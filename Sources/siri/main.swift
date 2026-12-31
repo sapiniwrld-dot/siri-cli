@@ -76,7 +76,7 @@ if arguments.first == "--acp", arguments.count == 1 {
         return ACPServer.Chat(root: root, modes: modes) { prompt, onText in
             await ready.value
             await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
-            try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }, onText: onText)
+            try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onText: onText)
         }
     }
     let input = Thread {
@@ -136,7 +136,7 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
                 message = plugin.added(to: message)
             }
             message = withNews(news.withLock { let all = $0; $0 = []; return all }, message)
-            try await agent.send(message, resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) {
+            try await agent.send(message, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) {
                 let piece = $0
                 lastReply.withLock { $0 += piece }
                 if chatView { screen.stream(piece) } else { terminal.write(piece) }

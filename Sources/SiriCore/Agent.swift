@@ -51,10 +51,10 @@ public actor Agent {
     /// Sends a prompt and passes each new piece of the reply to `onText`.
     /// Makes room first when needed, so a chat can go on without end.
     /// When a big request fills the memory or uses up its tool calls, `resume`
-    /// says how to go on in a fresh session.
-    public func send(_ prompt: String, resume: @Sendable (_ interrupted: Bool) async -> Resume = { $0 ? .stop : .done }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
+    /// says how to go on in a fresh session. `start` is added to the first part only.
+    public func send(_ prompt: String, start: String? = nil, resume: @Sendable (_ interrupted: Bool) async -> Resume = { $0 ? .stop : .done }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
         try await makeRoom(onCompact: onCompact)
-        var before = session.transcript, message = prompt
+        var before = session.transcript, message = prompt + (start.map { "\n\n" + $0 } ?? "")
         let usesTools = await needsTools(prompt)
         for part in 0... {
             var full: LanguageModelError?
@@ -65,14 +65,16 @@ public actor Agent {
                 full = error
             }
             switch await resume(full != nil) {
-            case .done: return
+            case .done:
+                // A session that ran out of memory also lost the chat before it.
+                if full != nil { restart(with: closing(before, message, "I worked on this as far as I could.")) }
+                return
             case .with(let note) where part < Self.maxParts:
                 message = prompt + "\n\n" + note
                 onText("\n")
             default:
                 guard let full else { return }
-                onCompact()
-                try await compact()
+                restart(with: closing(before, message, "I ran out of room before this was finished."))
                 throw full
             }
             // The next part starts without what this one read. The chat before it
@@ -84,10 +86,15 @@ public actor Agent {
                 before = session.transcript
             } catch {
                 // Stopped by the user: the chat still has to know what was done.
-                restart(with: Array(before) + [.prompt(.init(segments: [.text(.init(content: message))])), .response(.init(assetIDs: [], segments: [.text(.init(content: "I was stopped before this was finished."))]))])
+                restart(with: closing(before, message, "I was stopped before this was finished."))
                 throw error
             }
         }
+    }
+
+    /// The chat up to now, with a request that has no reply of its own.
+    private func closing(_ before: Transcript, _ message: String, _ reply: String) -> [Transcript.Entry] {
+        Array(before) + [.prompt(.init(segments: [.text(.init(content: message))])), .response(.init(assetIDs: [], segments: [.text(.init(content: reply))]))]
     }
 
     /// A last safeguard; `resume` itself ends much earlier.

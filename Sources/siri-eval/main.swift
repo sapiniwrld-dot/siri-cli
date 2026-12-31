@@ -211,7 +211,7 @@ for task in tasks {
     let reply = Mutex("")
     var ok = true
     let begun = Date.now
-    let work = Task.detached { try await agent.send(task.prompt, resume: { await toolbox.resume(interrupted: $0) }) { text in reply.withLock { $0 += text } } }
+    let work = Task.detached { try await agent.send(task.prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { text in reply.withLock { $0 += text } } }
     let limit = Task.detached { try await Task.sleep(for: .seconds(20)); work.cancel() }
     defer { limit.cancel() }
     do { try await work.value } catch { ok = false; reply.withLock { $0 += " ERROR: \(error)" } }
@@ -250,7 +250,7 @@ if only.map({ "test loop".contains($0) }) ?? true {
         let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
         func ask(_ prompt: String) async {
             await toolbox.beginRequest()
-            let work = Task.detached { try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
+            let work = Task.detached { try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
             let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
             if let error = await work.result.failure { print("      test loop: \(error)") }
             limit.cancel()
@@ -298,7 +298,7 @@ if only.map({ "several".contains($0) }) ?? true {
         let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
         func ask(_ prompt: String) async {
             await toolbox.beginRequest(task.prompt, mayRemove: asksToRemove(task.prompt))
-            let work = Task.detached { try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
+            let work = Task.detached { try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
             let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
             if let error = await work.result.failure { print("      several: \(error)") }
             limit.cancel()
@@ -363,7 +363,7 @@ if only.map({ "big".contains($0) }) ?? true {
     let request = "Change LIMIT from 10 to 25 in all \(count) files, part1.py to part\(count).py."
     await toolbox.beginRequest(request)
     let work = Task.detached {
-        try await agent.send(request, resume: { interrupted in
+        try await agent.send(request, start: resumes ? await toolbox.firstPart() : nil, resume: { interrupted in
             guard resumes else { return interrupted ? .stop : .done }
             let next = await toolbox.resume(interrupted: interrupted)
             if trace {
@@ -431,7 +431,7 @@ if only.map({ "long chat".contains($0) }) ?? true {
     func ask(_ prompt: String, expecting word: String) async {
         let reply = Mutex("")
         await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
-        do { try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
+        do { try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
         let used = (try? await agent.usage().used) ?? 0
         most = max(most, used); sum += used
         if trace { print("      [\(used) tokens] \(prompt)\n" + lastTurn(of: await agent.transcript)) }

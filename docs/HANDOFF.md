@@ -2,7 +2,19 @@
 
 ## Prompt to continue (Claude Code or Codex)
 
-> Continue the siri-cli project in `/Users/sapiniwrld/Projects/siri-cli`. Read `AGENTS.md`, `docs/HANDOFF.md` and `docs/design-v3.md`. Run `git status`, `git log --oneline` and `swift test` to see the real state, and keep any uncommitted work. Then do "Next steps" in order. Judge every change to a prompt or tool with `siri-eval`, before and after. Follow the safety rules, commit locally after each step, push to `origin/main`, and update this file.
+> Continue the siri-cli project in `~/Projects/siri-cli`. That is the working copy; `~/IdeaProjects/siri-cli` is a clone for the editor, so only pull there. Read `AGENTS.md`, this file and `docs/design.md`. Run `git status`, `git log --oneline -5` and `swift test` to see the real state, and never discard, stash or reset uncommitted work.
+>
+> The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. First target: 10 of 10 files in the "big" evaluation, repeatedly.
+>
+> Then go on in order:
+> 1. Finish step 0 B below. Build with `swift build -c release`, then run `SIRI_EVAL_TRACE=1 SIRI_EVAL_ONLY=big caffeinate -i .build/release/siri-eval` at least three times. Read the trace and find the cause before changing code. Change one thing at a time.
+> 2. Run the whole `siri-eval` once and compare with the numbers in step 0.
+> 3. Measure C, the direct replies, against `Prompt.swift` from `cebdc46`: `SIRI_EVAL_ONLY=direct`, then `talk`, then the coding tasks. Keep it only if replies get shorter and the scores do not drop.
+> 4. Install with `cp .build/release/siri ~/.local/bin/siri`. Then connect the editors, see step 4 of "Next steps".
+> 5. Speed: use the traces to find parts that take long without a change.
+> 6. Go on with the numbered list at the end of step 0.
+>
+> Rules: tests first for tools, path checks and approvals. Never weaken the safety rules in `docs/design.md`; a "no" from the user always stops the work. Retries need a limit. Run one `siri-eval` at a time and build nothing while it runs. Do not trust the model when it says it is done; the app must check. Report real scores, including bad ones. The repository is public: check for private data, then commit, push to `origin/main` and update this file after each step. Use short answers and simple words.
 
 ## Done on 2026-12-30
 
@@ -24,29 +36,33 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. Committed as it stands, but B does not work yet and C is not measured.** All 119 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. Committed as it stands, but C is not measured.** All 124 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
-   **B. Big requests go on by themselves. NOT working yet.** The user's goal: no error message, and the agent keeps working as long as they want. `Agent.send` asks `Toolbox.resume(interrupted:)` how to go on after the model stops; the answer is a fresh session with a note about what is done. The app works out which files the request names (`namedFiles`), gives each unfinished one its own session (`focus`), and holds back files that do not fit (`held`).
-   `SIRI_EVAL_ONLY=big siri-eval` changes one constant in 10 files. Single runs of successive versions: 2/10 without going on, then 0, 2, 0, 4 (108 s) and 0 of 10 for the latest. One further run printed no result line. No file was ever damaged.
-   The latest run failed with "Provided 8,657 tokens, but the maximum allowed is 8,192" after 1 part, so `resume` never started a second one. Not diagnosed. Check first:
-   - Is the error thrown as another type than `LanguageModelError.contextSizeExceeded` (for example wrapped by a tool call)? Then the `catch` in `Agent.send` misses it. Print `type(of: error)`.
-   - Did the model try `run_command`? `siri-eval` refuses commands, `refused` becomes true, and `resume` returns `.stop`.
-   - Only text returned by tools counts towards the budget. Whole files that the model writes in `edit_file` or `write_file` calls also fill the memory.
-   Traced on 2026-12-31: 3 of 10 files in 245 s, none damaged, 8 parts. The memory error was caught as `LanguageModelError` and a second part started, so the older failure after 1 part is still unexplained. The main fault seen: in every later part whose trace was read, the model read its file and then typed the changed file as chat text instead of calling `edit_file`, so nothing changed and the app went to the next file. `SIRI_EVAL_TRACE=1` now prints every step of the big request as it happens, because a part that runs out of memory loses its transcript.
-   A code review of B found 8 problems (editing files that must stay, repeating commands, questions turned into changes, lost chat history, slow patterns). All were addressed, most with unit tests; the history changes in `Agent.send` have none.
+   **B. Big requests go on by themselves. Works for the same change in many files.** `Agent.send` asks `Toolbox.resume(interrupted:)` how to go on after the model stops; the answer is a fresh session with a note about what is done. `SIRI_EVAL_ONLY=big siri-eval` changes one constant in 10 files. Files right, out of 10, on 2026-12-31:
+
+   | Version | Runs | Time |
+   |---|---|---|
+   | Before | 3, 2, 0, 4; one file damaged | 145 to 256 s |
+   | The note names `read_file` and `edit_file` | 9, 8, 10; two files damaged | 81 to 107 s |
+   | One file at a time from the start (`firstPart`), more turns for an unchanged file | 9, 10, 10, 10, 10; one file damaged | 36 to 54 s |
+   | No whole-file replacement on a file's first turn | 10 in all 8 runs, none damaged | 36 to 73 s |
+
+   Causes, from the traces: told only to "make the change", the model typed the changed file as its reply; in the first part it read up to ten files at once and ran out of memory or tool calls; it sent `edit_file` and a badly retyped `write_file` at the same moment. A file now counts as done only when the app saw it change; otherwise it gets 2 turns, or 3 after an error, and is then named for the user to check.
+   Limits: `firstPart` needs a change request with "all", "every", "each" or "both" and at least three named files, and nothing else to do (`oneByOne`). Other big requests still start with everything at once and go on only after they run out of room; no evaluation covers them yet. The failure after 1 part from the earlier notes did not come back in 20 runs and is unexplained; a refused `run_command` is the likely reason, because it ends the request on purpose.
 
    **C. Direct replies. Written, not measured.** `Prompt.swift`: answer first, no greeting, recap or buzzwords, change only what was asked. Adapted from the caveman plugin (Apache-2.0). Compare with the old `Prompt.swift` from `cebdc46`: `SIRI_EVAL_ONLY=direct` (correct, fluff, words), `talk`, and the coding tasks. Keep it only if replies get shorter and the scores do not drop.
 
    Then, in this order:
-   1. Fix B and measure it at least three times. Run the whole `siri-eval` again, because B changes every request.
+   1. Run the whole `siri-eval` again, because B changes every request. Add an evaluation for a big request that is not the same change in many files.
    2. Measure C.
    3. Install to `~/.local/bin/siri`. The copy there is older than `--acp`, so no editor can use it yet.
    4. After a rename, name the files that still use the old name.
    5. `AGENTS.md` support and `/review`, see `docs/design-v4.md`. It also lists ideas from Agent S.
-   6. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
-   7. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
+   6. Encryption, asked for by the user on 2026-12-31. Today chats and memories are plain text that only the user can read, and they hold file text the model read. Encrypt them with AES-GCM from CryptoKit, which also shows when a file was changed, and keep the key in the Keychain. Decide before building: what happens to old plain files, what happens when the key is gone (say so, never delete), and whether the Keychain asks again after each unsigned build. It does not protect against a program that already runs as the user.
+   7. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
+   8. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
 
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
