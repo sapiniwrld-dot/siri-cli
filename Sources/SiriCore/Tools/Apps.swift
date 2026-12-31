@@ -36,8 +36,8 @@ extension Toolbox {
             }
             // Asks in every mode: an app opening by itself is never expected.
             guard ui.approve("open app", preview: lines.map { PreviewLine(text: $0, style: nil) }, question: "Open it?") else { return Self.refusal }
-            acted = true
             guard launch(arguments) else { throw ToolError("\(title) could not be opened.") }
+            log.append("Opened \(title)")
             return "Opened \(title)."
         }
     }

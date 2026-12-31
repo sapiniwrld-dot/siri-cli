@@ -7,7 +7,7 @@ public actor Toolbox {
     static let maxCalls = 15
     /// Most text all tools together return for one request, so that a request
     /// that reads many files still fits in the model's memory.
-    static let maxRequestOutput = 14_000
+    static let maxRequestOutput = 10_000
     static let planOnly = "Error: Plan mode is on, so nothing can be changed or run. Reply with a short plan instead."
     static let refusal = "The user refused this. Do not try again. Ask what they want instead."
 
@@ -17,16 +17,36 @@ public actor Toolbox {
     let launch: @Sendable ([String]) -> Bool
     private var calls = 0
     private var returned = 0
-    private var room: Int { min(Self.maxOutput, max(800, Self.maxRequestOutput - returned)) }
-    /// Whether this request changed a file or started a command.
-    public var acted = false
+    private var budget: Int { Self.maxRequestOutput / (small ? 2 : 1) }
+    private var room: Int { min(Self.maxOutput, max(800, budget - returned)) }
     /// Files the model has seen in this chat, with the content it saw.
     private var seen: [URL: Data] = [:]
     /// How often a change to a file was sent back for broken syntax.
     private var rejected: [URL: Int] = [:]
-    /// Files with a change that was sent back for removing existing functions.
-    private var warned: Set<URL> = []
+    /// How often a change to a file was sent back for removing existing functions.
+    private var warned: [URL: Int] = [:]
     private var mayRemove = false
+    /// What this request did, for a fresh session that continues it.
+    var log: [String] = []
+    private var reported = 0
+    /// Files the request names, and files read or changed for it.
+    private var named: [String] = []
+    private var touched: Set<String> = []
+    /// Whether every named file is meant to change.
+    private var sweeping = false
+    private var wantsChange = false
+    /// Whether a file was not read for lack of room.
+    private var held = false
+    /// The one file this part works on, those that had their turn without a
+    /// change, and those where something went wrong.
+    private var focus: String?
+    private var settled: Set<String> = []
+    private var failed: [String] = []
+    private var refused = false
+    private var rounds = 0
+    private var outOfCalls = false
+    /// Set after the memory was full: less text per part.
+    private var small = false
     /// How often each error came up in this request.
     private var failures: [String: Int] = [:]
     /// Files changed since the current request began.
@@ -48,17 +68,33 @@ public actor Toolbox {
 
     /// Call before each user request: resets the tool-call limit.
     /// `mayRemove` says that the user asked to take code away.
-    public func beginRequest(mayRemove: Bool = false) {
+    /// `request` is the user's own text, to check later that no file it names was missed.
+    public func beginRequest(_ request: String = "", mayRemove: Bool = false) {
+        // Editors attach files by their full path.
+        let request = request.replacing(workspace.root + "/", with: "")
+        // "Do not touch b.py" names a file that has to stay as it is.
+        let excludes = request.contains(/\b(?:don'?t|don’t|do not|not|never|except|without|leave|only|unlike|like)\b/.ignoresCase())
+        wantsChange = request.contains(/\b(?:chang|fix|add|renam|set|replac|updat|mak|convert|edit|improv|refactor|translat)/.ignoresCase())
+        let hasFileName = wantsChange && !excludes && request.contains(/\w\.\w/)
+        named = hasFileName ? namedFiles(in: request, files: (try? workspace.resolve(".")).map { workspace.files(under: $0).paths.map(workspace.relative) } ?? []) : []
+        sweeping = request.contains(/\b(?:all|every|each|both)\b/.ignoresCase())
+        held = false
+        focus = nil
+        settled = []
+        failed = []
+        touched = []
+        refused = false
+        rounds = 0
         self.mayRemove = mayRemove
-        failures = [:]
-        calls = 0
-        returned = 0
-        acted = false
+        allowMoreCalls()
+        log = []
+        small = false
+        reported = 0
         changed = []
         changeText = ""
         mixed = []
         rejected = [:]
-        warned = []
+        warned = [:]
     }
 
     public func setTestCommand(_ command: String?, trusted: Bool) {
@@ -66,8 +102,56 @@ public actor Toolbox {
         trustsTests = trusted
     }
 
+    /// Called when the model stopped. A request that ran out of memory or tool
+    /// calls, or that missed files it names, goes on in a fresh session.
+    public func resume(interrupted: Bool) -> Resume {
+        if refused { return interrupted ? .stop : .done }
+        if let focus, !changed.contains(focus) {
+            // Every file gets one session of its own, so this always ends.
+            settled.insert(focus)
+            if interrupted || !failures.isEmpty { failed.append(focus) }
+        }
+        // The model often says that it is done after the first few files. A file
+        // that was only read may be a reference, unless all files are meant.
+        // One that was read before the memory was full may still need its change.
+        if interrupted || outOfCalls { sweeping = true }
+        let missed = changed.isEmpty ? [] : named.filter { !changed.contains($0) && !settled.contains($0) && (sweeping || !touched.contains($0)) }
+        let done = trim(log.joined(separator: "\n"), to: missed.isEmpty ? 4_000 : 1_500)
+        if let next = missed.first {
+            focus = next
+            startPart()
+            ui.note("Continuing with \(next), \(missed.count) left")
+            return .with("[Work only on \(next) now; the app takes care of the other files. Done so far, do not do it again:\n\(done)\nRead \(next). If the request needs a change in it, make that change. Then stop.]")
+        }
+        if focus != nil {
+            if !failed.isEmpty { ui.note("Not done, please check: \(failed.joined(separator: ", "))") }
+            return .done
+        }
+        guard interrupted || outOfCalls && (!log.isEmpty || held) else { return .done }
+        // Without progress only one more try, with less text to read.
+        guard rounds < 8, log.count > reported || log.isEmpty && !small else { return interrupted ? .stop : .done }
+        rounds += 1
+        reported = log.count
+        small = small || interrupted || held
+        held = false
+        startPart()
+        ui.note("This is a big task. Continuing with the rest")
+        let steps = wantsChange ? "Work in small steps: read one file, finish the change in it, then go to the next file." : "Read only what you need, one file at a time. Change files only if the request asks for it."
+        return .with(log.isEmpty ? "[\(steps)]" : "[You already started on this. Done so far, do not do it again:\n\(done)\nNow do only what is still missing. \(steps) If nothing is missing, reply with one short sentence.]")
+    }
+
+    private func startPart() {
+        allowMoreCalls()
+        seen = [:] // The next session has not read any file.
+    }
+
+    /// While one file has the model's attention, the others wait.
+    private func requireTurn(_ name: String) throws {
+        if let focus, name != focus, named.contains(name) { throw ToolError("Leave \(name) alone; the app takes care of it. Work only on \(focus).") }
+    }
+
     /// A new round of tool calls within the same request.
-    public func allowMoreCalls() { calls = 0; returned = 0; failures = [:] }
+    public func allowMoreCalls() { calls = 0; returned = 0; failures = [:]; outOfCalls = false }
 
     /// Runs the project's tests. Nil when the user said no.
     public func runTests() -> (passed: Bool, output: String)? {
@@ -94,11 +178,16 @@ public actor Toolbox {
     /// Errors go back to the model as text, so it can correct itself.
     func attempt(_ work: () throws -> String) -> String {
         calls += 1
-        guard calls <= Self.maxCalls else { return "Error: tool limit reached. Stop calling tools and tell the user what is left to do." }
+        guard calls <= Self.maxCalls else {
+            // Stopped for repeating an error is not the same as running out.
+            outOfCalls = !failures.values.contains { $0 >= 3 }
+            return "Error: tool limit reached. Stop calling tools and tell the user what is left to do."
+        }
         do {
             // `readFile` already fits; this shortens the others. The extra 200 leave its note whole.
             let result = trim(try work(), to: room + 200)
             returned += result.count
+            if result == Self.refusal { refused = true }
             return result
         } catch {
             failures["\(error)", default: 0] += 1
@@ -126,10 +215,17 @@ public actor Toolbox {
         attempt {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
+            guard returned < budget || seen[url] != nil || log.isEmpty && !wantsChange else {
+                // The model often reads many files at once. This keeps room to change them.
+                outOfCalls = true
+                held = true
+                return "Not read: no room left. First finish the changes in the files you already read. Then stop; the app continues with \(name)."
+            }
             ui.note("Reading \(name)")
             let data = try workspace.data(at: url)
             let text = try workspace.text(data, name: name).replacingOccurrences(of: "\r\n", with: "\n")
             seen[url] = data
+            touched.insert(name)
             if text.isEmpty { return "[\(name) is empty]" }
             var lines = text.components(separatedBy: "\n")
             if lines.last == "" { lines.removeLast() }
@@ -183,6 +279,7 @@ public actor Toolbox {
         attempt {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
+            try requireTurn(name)
             let before = try workspace.data(at: url)
             try requireSeen(url, before)
             let raw = try workspace.text(before, name: name)
@@ -216,12 +313,20 @@ public actor Toolbox {
         attempt {
             let url = try workspace.resolve(path)
             let name = workspace.relative(url)
+            try requireTurn(name)
             var info = stat()
             let before = lstat(url.path, &info) == 0 ? try workspace.data(at: url) : nil
             if let before { try requireSeen(url, before) }
             let old = try before.map { try workspace.text($0, name: name) } ?? ""
             guard before == nil || old != content else { throw ToolError("\(name) already has this content.") }
             return try save(content, to: url, path: path, before: before, title: "\(before == nil ? "create" : "replace") \(name)", preview: diff(from: old, to: content), replaced: old, replacement: content)
+        }
+    }
+
+    private func pythonFiles() -> [(path: String, text: String)] {
+        guard let root = try? workspace.resolve(".") else { return [] }
+        return workspace.files(under: root).paths.filter { $0.pathExtension == "py" }.prefix(200).compactMap { file in
+            (try? workspace.text(workspace.data(at: file), name: "")).map { (workspace.relative(file), $0) }
         }
     }
 
@@ -252,7 +357,8 @@ public actor Toolbox {
         let lost = mayRemove ? [] : lostDefinitions(from: old ?? "", to: content)
         if !lost.isEmpty {
             let names = lost.joined(separator: ", ")
-            guard !warned.insert(url).inserted else {
+            warned[url, default: 0] += 1
+            guard warned[url]! > 2 else {
                 ui.note("The change would remove \(names), trying again")
                 let both = [replaced, replacement].map { $0.trimmingCharacters(in: .newlines) }.joined(separator: "\n\n") + "\n"
                 let example = both.count <= 3_000 ? "To keep \(names) and add your code, make the call again with exactly this as the new text:\n\(both)" : "Make the call again with new text that also contains \(names)."
@@ -272,12 +378,15 @@ public actor Toolbox {
         }
         if !changed.contains(name), modes.current == .auto, before != nil, !Git(root: workspace.root).isClean(name) { mixed.insert(name) }
         try workspace.write(data, to: url, replacing: before)
-        acted = true
         failures = [:]
         seen[url] = data
         changed.insert(name)
+        touched.insert(name)
+        log.append("\(before == nil ? "Created" : "Edited") \(name): " + preview.filter { $0.text.hasPrefix("+") || $0.text.hasPrefix("-") }.map { String($0.text.prefix(60)) }.prefix(2).joined(separator: " | "))
         changeText += "\(name)\n" + preview.map(\.text).joined(separator: "\n") + "\n"
-        return before == nil ? "Created." : "Edited."
+        let missing = name.hasSuffix(".py") ? missingImports(in: content, name: name, others: pythonFiles()) : []
+        let hint = missing.isEmpty ? "" : " One more change is needed: \(name) uses code from another file. Add at the top of \(name):\n" + missing.joined(separator: "\n")
+        return (before == nil ? "Created." : "Edited.") + hint
     }
 }
 
@@ -342,7 +451,61 @@ func lostDefinitions(from old: String, to new: String) -> [String] {
     return definitions(in: old).filter { !kept.contains($0.name) && ($0.code.isEmpty || !code.contains($0.code)) }.map(\.name)
 }
 
+/// The project files a request names: by path, by name, or as a numbered range
+/// such as "part1.py to part10.py".
+func namedFiles(in request: String, files: [String]) -> [String] {
+    var words = Set(request.matches(of: /[\w.\/\-]+/).map { String($0.0).trimmingCharacters(in: CharacterSet(charactersIn: "./")) })
+    // "Rename step1.py to step4.py" is not a range.
+    let moves = request.contains(/\b(?:renam|mov|cop|convert)/.ignoresCase())
+    for range in moves ? [] : request.matches(of: /\b([A-Za-z_][\w.\/]{0,80}?)(\d{1,4})(\.\w{1,8})?\s{0,3}(?:to|through|until|-|–)\s{0,3}([\w.\/]{0,80}?)(\d{1,4})(\.\w{1,8})/) {
+        guard let first = Int(range.2), let last = Int(range.5), first < last, last - first < 200, range.4.isEmpty || range.4 == range.1 else { continue }
+        for number in first...last {
+            words.insert("\(range.1)\(number)\(range.6)")
+            words.insert("\(range.1)" + String(repeating: "0", count: max(0, range.2.count - "\(number)".count)) + "\(number)\(range.6)")
+        }
+    }
+    let count = Dictionary(files.map { (($0 as NSString).lastPathComponent, 1) }, uniquingKeysWith: +)
+    let found = files.filter { file in
+        let name = (file as NSString).lastPathComponent
+        // The same name in several folders is unclear, so then only the path counts.
+        return words.contains(file) || words.contains(name) && count[name] == 1
+    }
+    return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+}
+
 /// Whether the user's own words ask to take code away.
 public func asksToRemove(_ request: String) -> Bool {
     request.contains(/\b(?:remov|delet|drop|replac|rewrit|merg|clean|simplif|get rid|start over)/.ignoresCase())
+}
+
+/// Import lines for Python functions and classes that `text` calls, that exist in
+/// exactly one other file, and that it neither defines nor imports.
+func missingImports(in text: String, name: String, others: [(path: String, text: String)]) -> [String] {
+    guard name.hasSuffix(".py"), !text.contains("import *") else { return [] }
+    let code = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }.joined(separator: "\n")
+    var known = Set<String>()
+    for match in code.matches(of: /(?:def|class)\s+(\w+)/) { known.insert(String(match.1)) }
+    for match in code.matches(of: /(\w+)\s*=[^=]/) { known.insert(String(match.1)) }
+    // Names in imports, parameters and loops.
+    for match in code.matches(of: /(?:import\s+|def\s+\w+\(|lambda\s+|for\s+|as\s+)([^:\n]*)/) {
+        for word in match.1.matches(of: /\w+/) { known.insert(String(word.0)) }
+    }
+    var definedIn: [String: Set<String>] = [:]
+    for other in others where other.path != name {
+        for line in other.text.split(separator: "\n") {
+            if let match = line.prefixMatch(of: /(?:def|class)\s+(\w+)\s*[(:]/) { definedIn[String(match.1), default: []].insert(other.path) }
+        }
+    }
+    var lines: [String] = []
+    for match in code.matches(of: /(^|[^\w.])([A-Za-z_]\w*)\(/) {
+        let called = String(match.2)
+        guard known.insert(called).inserted else { continue }
+        guard let homes = definedIn[called], homes.count == 1, let home = homes.first else { continue }
+        // Files next to each other import by name, unless the folder is a package.
+        let path = home as NSString, folder = path.deletingLastPathComponent
+        let same = folder == (name as NSString).deletingLastPathComponent && !others.contains { $0.path == folder + "/__init__.py" }
+        let module = ((same ? path.lastPathComponent : home) as NSString).deletingPathExtension.replacing("/", with: ".")
+        lines.append("from \(module) import \(called)")
+    }
+    return lines
 }

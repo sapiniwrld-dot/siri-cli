@@ -24,17 +24,42 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress, experimental.** Plan-then-do from `docs/design-v4.md`: `Plan.swift`, `PlanTests.swift`, `/plan <request>`, `/steps` and `/go` in `main.swift`, "planning" cases in `siri-eval`, and exact text in the "not found" error of `edit_file`. All unit tests pass. Not decided: whether planning helps. First wording 7 of 10 with a plan against 5 of 10 directly; telling the planner to mention imports made it invent steps, 4 of 10 against 6 of 10. That hint now sits in the step request, and this third wording still needs two or three runs of `SIRI_EVAL_ONLY=planning`. Keep the feature only if it beats direct requests. `/go` has not completed a full plan live yet.
-   The user also wants it to program games with believable physics, and to look things up when it is stuck. Not designed yet. Looking things up online needs the user's decision, because the app now works offline and says so.
+0. **In progress on 2026-12-31. Committed as it stands, but B does not work yet and C is not measured.** All 119 unit tests pass and the release build works. Three pieces of work:
+
+   **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
+
+   **B. Big requests go on by themselves. NOT working yet.** The user's goal: no error message, and the agent keeps working as long as they want. `Agent.send` asks `Toolbox.resume(interrupted:)` how to go on after the model stops; the answer is a fresh session with a note about what is done. The app works out which files the request names (`namedFiles`), gives each unfinished one its own session (`focus`), and holds back files that do not fit (`held`).
+   `SIRI_EVAL_ONLY=big siri-eval` changes one constant in 10 files. Single runs of successive versions: 2/10 without going on, then 0, 2, 0, 4 (108 s) and 0 of 10 for the latest. One further run printed no result line. No file was ever damaged.
+   The latest run failed with "Provided 8,657 tokens, but the maximum allowed is 8,192" after 1 part, so `resume` never started a second one. Not diagnosed. Check first:
+   - Is the error thrown as another type than `LanguageModelError.contextSizeExceeded` (for example wrapped by a tool call)? Then the `catch` in `Agent.send` misses it. Print `type(of: error)`.
+   - Did the model try `run_command`? `siri-eval` refuses commands, `refused` becomes true, and `resume` returns `.stop`.
+   - Only text returned by tools counts towards the budget. Whole files that the model writes in `edit_file` or `write_file` calls also fill the memory.
+   Traced on 2026-12-31: 3 of 10 files in 245 s, none damaged, 8 parts. The memory error was caught as `LanguageModelError` and a second part started, so the older failure after 1 part is still unexplained. The main fault seen: in every later part whose trace was read, the model read its file and then typed the changed file as chat text instead of calling `edit_file`, so nothing changed and the app went to the next file. `SIRI_EVAL_TRACE=1` now prints every step of the big request as it happens, because a part that runs out of memory loses its transcript.
+   A code review of B found 8 problems (editing files that must stay, repeating commands, questions turned into changes, lost chat history, slow patterns). All were addressed, most with unit tests; the history changes in `Agent.send` have none.
+
+   **C. Direct replies. Written, not measured.** `Prompt.swift`: answer first, no greeting, recap or buzzwords, change only what was asked. Adapted from the caveman plugin (Apache-2.0). Compare with the old `Prompt.swift` from `cebdc46`: `SIRI_EVAL_ONLY=direct` (correct, fluff, words), `talk`, and the coding tasks. Keep it only if replies get shorter and the scores do not drop.
+
+   Then, in this order:
+   1. Fix B and measure it at least three times. Run the whole `siri-eval` again, because B changes every request.
+   2. Measure C.
+   3. Install to `~/.local/bin/siri`. The copy there is older than `--acp`, so no editor can use it yet.
+   4. After a rename, name the files that still use the old name.
+   5. `AGENTS.md` support and `/review`, see `docs/design-v4.md`. It also lists ideas from Agent S.
+   6. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
+   7. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
 
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
 3. Done 2026-12-30. Eight explanation cases in `siri-eval`, three times each: 19 of 48 before, 44 of 48 after. Much of the gain is that it now ends with an offer it can carry out. Still weak: after a rename it often offers to update a call that the change already updated, which the checks do not count.
-4. Started 2026-12-30: `siri --acp` works with the real model from a script, both approving and rejecting a change (`ACP.swift`, `ACPTests.swift`). Next: try it in IntelliJ through `~/.jetbrains/acp.json` (the user must do this), then VS Code through an extension. Xcode is not in the list of ACP clients and support could not be confirmed. Not included yet: loading old chats, native diffs, the test loop.
+4. Started 2026-12-30: `siri --acp` works with the real model from a script, both approving and rejecting a change (`ACP.swift`, `ACPTests.swift`). Next: try it in IntelliJ through `~/.jetbrains/acp.json` (the user must do this), then VS Code through an extension. The "ACP Client" extension (`formulahendry.acp-client`) runs custom agents from the setting `acp.agents` in VS Code and Cursor. Xcode 27 accepts custom agents under Settings > Intelligence > Add an Agent, according to the guides of other agents; not tried with this one. Not included yet: loading old chats, native diffs, the test loop.
 5. Siri AI tool app with `@AppIntent(.tool)`. The user must sign in to Xcode first. Do not use `_ModelDelegationIntent`; Apple marks it internal.
 6. Asked for by the user, needs a decision before building:
    - Controlling the screen, with permission. It needs macOS Accessibility and Screen Recording permission, and this model makes mistakes on about 2 of 10 small edits. Suggested start: one approved action at a time.
    - Plugins that run code (MCP servers). Today plugins are text only.
+   - Connections to Slack, Gmail, Outlook, Mail, Teams and Excel (asked on 2026-12-31). Mail and Excel files could work locally. Slack, Gmail, Outlook and Teams need internet access, sign-in and stored tokens, which ends the promise that the app works offline.
+   - Automotive work (asked on 2026-12-31): ABS, sensors and Tesla FSD. Realistic scope is a text plugin for simulation: wheel slip control, sensor filtering, CAN decoding, lane and path following. Not for use on a real vehicle. Tesla's FSD code is private, so developing it is out of reach.
+   - Chip design and ML hardware (asked on 2026-12-31). Realistic scope: a text plugin with timing, pipelining, memory bandwidth, quantization and accelerator basics; small Verilog modules checked by a simulator; and exact calculators for cycles, throughput and bandwidth, because the model should not do that arithmetic itself. Designing a complete, manufacturable chip is out of reach.
+   - GIS (asked on 2026-12-31): ArcGIS, GIS theory and GIS in Rust. Realistic scope: a text plugin with projections, spatial joins, raster and vector data, ArcPy patterns and the Rust `geo`, `proj` and `gdal` crates; plus scripts checked on small sample data. ArcPy comes with ArcGIS Pro, which runs on Windows only, so ArcPy scripts can be written but not tested on this Mac.
    - iPhone shortcut over SSH. It needs Remote Login, which only the user should turn on.
 
 Only the user can check: the look in a real Terminal window, the sound of `/voice`, the two shortcuts through Siri, and a question with Wi-Fi off.

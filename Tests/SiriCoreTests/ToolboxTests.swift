@@ -310,7 +310,7 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
         total += text.count
     }
     #expect(total < Toolbox.maxRequestOutput + 5_000)
-    #expect(await !tools.acted)
+    #expect(await tools.resume(interrupted: true) != .stop)
     await tools.beginRequest()
     #expect(await tools.readFile("big.txt", startLine: nil).count > 5_000)
 }
@@ -324,8 +324,9 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(lost.hasPrefix("Error:") && lost.contains("average"))
     // The model copies well, so the error holds the complete text to send.
     #expect(lost.contains(code + "\ndef largest(xs):\n    return max(xs)\n"))
+    #expect(await tools.writeFile("stats.py", content: "def largest(xs):\n    return max(xs)\n").hasPrefix("Error:"))
     #expect(ui.asked.withLock { $0.isEmpty })
-    // Second time: asks even in Auto mode, with a warning.
+    // Third time: asks even in Auto mode, with a warning.
     #expect(await tools.editFile("stats.py", oldText: code, newText: "def largest(xs):\n    return max(xs)\n") == Toolbox.refusal)
     #expect(ui.preview.withLock { $0.last?.text.contains("removes average") == true })
     #expect(box.get("stats.py") == code)
@@ -387,4 +388,155 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     let answer = await tools.editFile("a.py", oldText: "def add(a, b): return a - b", newText: "def add(a, b): return a + b")
     #expect(answer.hasPrefix("Error:") && answer.hasSuffix("\ndef add(a, b):\n    return a - b"))
     #expect(await tools.editFile("a.py", oldText: "nothing like it", newText: "y").contains("Copy it exactly"))
+}
+
+@Test func missingImportsAreNamedAfterAnEdit() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("greet.py", "def greet(name):\n    return 'Hello ' + name\n")
+    try box.put("main.py", "def start():\n    return 'hi'\n")
+    _ = await tools.readFile("main.py", startLine: nil)
+    let answer = await tools.editFile("main.py", oldText: "'hi'", newText: "greet('Sam')")
+    #expect(answer.hasPrefix("Edited.") && answer.contains("from greet import greet"))
+    #expect(await tools.editFile("main.py", oldText: "def start():", newText: "from greet import greet\n\ndef start():") == "Edited.")
+}
+
+@Test func onlyRealMissingImportsAreReported() {
+    let other = [(path: "lib/util.py", text: "def go(x):\n    return x\n\nclass Box:\n    def open(self):\n        pass\n")]
+    #expect(missingImports(in: "go(1)\n", name: "main.py", others: other) == ["from lib.util import go"])
+    #expect(missingImports(in: "go(1)\n", name: "lib/main.py", others: other) == ["from util import go"]) // same folder
+    for fine in ["from lib.util import go\ngo(1)\n", "from lib.util import *\ngo(1)\n", "def go(): pass\ngo()\n", "x.go(1)\n", "open('f')\n", "# go(1)\n", "def run(go):\n    go(1)\n", "go = print\ngo(1)\n"] {
+        #expect(missingImports(in: fine, name: "main.py", others: other).isEmpty, "\(fine)")
+    }
+    #expect(missingImports(in: "go(1)\n", name: "main.py", others: other + [(path: "b.py", text: "def go(): pass\n")]).isEmpty) // unclear which one
+}
+
+@Test func bigRequestsGoOnWhileTheyGetSomethingDone() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.txt", "one\n")
+    await tools.beginRequest()
+    #expect(await tools.resume(interrupted: false) == .done)
+    #expect(await tools.resume(interrupted: true) != .stop) // nothing changed yet, one more try
+    #expect(await tools.resume(interrupted: true) == .stop)
+    _ = await tools.readFile("a.txt", startLine: nil)
+    #expect(await tools.editFile("a.txt", oldText: "one", newText: "two") == "Edited.")
+    #expect(await tools.resume(interrupted: false) == .done)
+    guard case .with(let note) = await tools.resume(interrupted: true) else { Issue.record("does not go on"); return }
+    #expect(note.contains("Edited a.txt") && note.contains("two"))
+    // The fresh session has to read the file again.
+    #expect(await tools.editFile("a.txt", oldText: "two", newText: "three").contains("read_file"))
+    // No progress since the last part.
+    #expect(await tools.resume(interrupted: true) == .stop)
+    await tools.beginRequest()
+    #expect(await tools.resume(interrupted: true) != .stop)
+}
+
+@Test func runningOutOfToolCallsGoesOnButRepeatedErrorsDoNot() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    await tools.beginRequest()
+    #expect(await tools.writeFile("new.txt", content: "x\n") == "Created.")
+    for _ in 0..<Toolbox.maxCalls { _ = await tools.listFiles(nil) }
+    guard case .with = await tools.resume(interrupted: false) else { Issue.record("does not go on"); return }
+    #expect(await tools.listFiles(nil) == "new.txt") // calls are allowed again
+    #expect(await tools.writeFile("b.txt", content: "x\n") == "Created.")
+    for _ in 0..<5 { _ = await tools.readFile("missing.txt", startLine: nil) }
+    #expect(await tools.resume(interrupted: false) == .done)
+}
+
+@Test func filesNamedInARequestAreFound() {
+    let files = ["a.py", "part1.py", "part2.py", "part3.py", "part10.py", "x/util.py", "y/util.py", "x/one.py", "img/shot01.png", "img/shot02.png"]
+    #expect(namedFiles(in: "Change LIMIT in part1.py to part10.py.", files: files) == ["part1.py", "part2.py", "part3.py", "part10.py"])
+    #expect(namedFiles(in: "fix part1-3.py", files: files) == ["part1.py", "part2.py", "part3.py"])
+    #expect(namedFiles(in: "Fix `a.py` and one.py", files: files) == ["a.py", "x/one.py"])
+    #expect(namedFiles(in: "Fix util.py", files: files).isEmpty) // unclear which one
+    #expect(namedFiles(in: "Fix x/util.py", files: files) == ["x/util.py"])
+    #expect(namedFiles(in: "Rename img/shot01.png to img/shot02.png", files: files).count == 2)
+    #expect(namedFiles(in: "Add a function from 1 to 10", files: files).isEmpty)
+}
+
+@Test func missedFilesAreNotForgotten() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    for name in ["a.txt", "b.txt"] { try box.put(name, "one\n") }
+    await tools.beginRequest("Change one to two in a.txt and b.txt")
+    #expect(await tools.resume(interrupted: false) == .done) // a question or a refusal to act
+    _ = await tools.readFile("a.txt", startLine: nil)
+    _ = await tools.editFile("a.txt", oldText: "one", newText: "two")
+    guard case .with(let note) = await tools.resume(interrupted: false) else { Issue.record("forgets b.txt"); return }
+    #expect(note.contains("only on b.txt"))
+    // The finished file stays as it is while b.txt has its turn.
+    _ = await tools.readFile("a.txt", startLine: nil)
+    #expect(await tools.editFile("a.txt", oldText: "two", newText: "six").contains("Work only on b.txt"))
+    #expect(await tools.resume(interrupted: true) == .done) // one turn per file, no error
+    #expect(box.get("a.txt") == "two\n")
+}
+
+@Test func aFileOnlyReadCountsUnlessAllFilesAreMeant() async throws {
+    for (request, goesOn) in [("Change a.txt to match b.txt", false), ("Change one to two in both a.txt and b.txt", true)] {
+        let box = try Sandbox(), tools = try box.toolbox()
+        for name in ["a.txt", "b.txt"] { try box.put(name, "one\n") }
+        await tools.beginRequest(request)
+        for name in ["a.txt", "b.txt"] { _ = await tools.readFile(name, startLine: nil) }
+        _ = await tools.editFile("a.txt", oldText: "one", newText: "two")
+        #expect((await tools.resume(interrupted: false) != .done) == goesOn)
+    }
+}
+
+@Test func aRefusalEndsTheRequest() async throws {
+    let box = try Sandbox(), tools = try box.toolbox(FakeUI(answer: false))
+    for name in ["a.txt", "b.txt"] { try box.put(name, "one\n") }
+    await tools.beginRequest("Change one to two in a.txt and b.txt")
+    _ = await tools.readFile("a.txt", startLine: nil)
+    #expect(await tools.editFile("a.txt", oldText: "one", newText: "two") == Toolbox.refusal)
+    #expect(await tools.resume(interrupted: true) == .stop)
+}
+
+@Test func filesThatDoNotFitWaitForTheNextPart() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    let files = (1...4).map { "f\($0).txt" }
+    for name in files { try box.put(name, String(repeating: "word \(name)\n", count: 390)) }
+    await tools.beginRequest("Change " + files.joined(separator: ", "))
+    var last = ""
+    for name in files { last = await tools.readFile(name, startLine: nil) }
+    #expect(last.hasPrefix("Not read"))
+    #expect(await tools.writeFile("new.txt", content: "x") == "Created.")
+    guard case .with(let note) = await tools.resume(interrupted: false) else { Issue.record("does not go on"); return }
+    #expect(note.contains("only on f1.txt")) // read, but not changed yet
+    #expect(await tools.readFile("f1.txt", startLine: nil).hasPrefix("word"))
+}
+
+@Test func filesThatMustStayAreNeverHandedOut() async throws {
+    for request in ["Fix one in a.txt, but don't touch b.txt", "Change a.txt like in b.txt", "Run a.txt and b.txt", "Change one in a.txt only, not in b.txt"] {
+        let box = try Sandbox(), tools = try box.toolbox()
+        for name in ["a.txt", "b.txt"] { try box.put(name, "one\n") }
+        await tools.beginRequest(request)
+        _ = await tools.readFile("a.txt", startLine: nil)
+        _ = await tools.editFile("a.txt", oldText: "one", newText: "two")
+        #expect(await tools.resume(interrupted: false) == .done, "\(request)")
+    }
+}
+
+@Test func commandsAreRememberedAcrossParts() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    await tools.beginRequest("Run it, then change things")
+    _ = await tools.runCommand("echo hello")
+    guard case .with(let note) = await tools.resume(interrupted: true) else { Issue.record("does not go on"); return }
+    #expect(note.contains("Ran echo hello [exit code 0]") && note.contains("do not do it again"))
+}
+
+@Test func questionsAreNotTurnedIntoChanges() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    await tools.beginRequest("How does parser.py work?")
+    guard case .with(let note) = await tools.resume(interrupted: true) else { Issue.record("does not go on"); return }
+    #expect(note.contains("only if the request asks") && !note.contains("finish the change"))
+}
+
+@Test func longPastesDoNotStallNameSearch() {
+    let begun = Date.now
+    #expect(namedFiles(in: String(repeating: "a1", count: 20_000) + " " + String(repeating: "7", count: 20_000), files: ["a.py"]).isEmpty)
+    #expect(Date.now.timeIntervalSince(begun) < 3)
+    #expect(namedFiles(in: "Rename step1.py to step4.py", files: ["step1.py", "step2.py", "step4.py"]) == ["step1.py", "step4.py"])
+}
+
+@Test func packagesImportByFullPath() {
+    let other = [(path: "app/__init__.py", text: ""), (path: "app/b.py", text: "def helper():\n    return 1\n")]
+    #expect(missingImports(in: "helper()\n", name: "app/a.py", others: other) == ["from app.b import helper"])
 }

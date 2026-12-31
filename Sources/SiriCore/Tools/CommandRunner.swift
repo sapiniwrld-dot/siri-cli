@@ -98,7 +98,9 @@ extension Toolbox {
                 guard ui.approve("run command", preview: preview, question: "Run this command?") else { return Self.refusal }
                 if isTest { trustsTests = true }
             }
-            acted = true
+            // Noted before it starts: a command must never run twice by itself.
+            let entry = log.count
+            log.append("Ran \(command.prefix(200))")
             let result = try runShell(command, in: workspace.root, timeout: timeout, profile: sealed ? sealedProfile(root: workspace.root) : nil)
             let ending = switch result.end {
             case .exited(let code): "exit code \(code)"
@@ -106,6 +108,7 @@ extension Toolbox {
             case .timedOut: "stopped after \(Int(timeout)) seconds"
             case .cancelled: "stopped by the user"
             }
+            log[entry] += " [\(ending)]"
             ui.output(result.output)
             ui.note(ending)
             return "[\(ending)]\n" + trim(result.output)

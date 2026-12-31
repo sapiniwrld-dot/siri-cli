@@ -5,9 +5,6 @@ import Synchronization
 
 let help = """
 /plan, /manual, /edit, /auto   switch mode (or press Shift-Tab)
-/plan <request>   split a bigger request into steps, changing nothing
-/steps     show the plan and where to edit it
-/go        do the plan's open steps, one at a time
 /new       start a new chat
 /resume    continue the last saved chat in this folder
 /show      open the last picture full size
@@ -78,8 +75,8 @@ if arguments.first == "--acp", arguments.count == 1 {
         let ready = Task { await agent.remember(memories) }
         return ACPServer.Chat(root: root, modes: modes) { prompt, onText in
             await ready.value
-            await toolbox.beginRequest(mayRemove: asksToRemove(prompt))
-            try await agent.send(prompt, canRetry: { await !toolbox.acted }, onText: onText)
+            await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
+            try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }, onText: onText)
         }
     }
     let input = Thread {
@@ -132,14 +129,14 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
     lastReply.withLock { $0 = "" }
     return await interrupts.run {
         do {
-            await toolbox.beginRequest(mayRemove: !fixingTests && asksToRemove(prompt))
+            await toolbox.beginRequest(fixingTests ? "" : prompt, mayRemove: !fixingTests && asksToRemove(prompt))
             var message = request(prompt, mode: mode)
             if let plugin = plugins.best(for: prompt) {
                 if chatView { screen.line("Using the \(plugin.name) plugin", .dim) }
                 message = plugin.added(to: message)
             }
             message = withNews(news.withLock { let all = $0; $0 = []; return all }, message)
-            try await agent.send(message, canRetry: { await !toolbox.acted }, onCompact: { say("Summarizing older messages", .dim) }) {
+            try await agent.send(message, resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) {
                 let piece = $0
                 lastReply.withLock { $0 += piece }
                 if chatView { screen.stream(piece) } else { terminal.write(piece) }
@@ -201,76 +198,15 @@ let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent(
         let passed = await testChanges()
         spoken += " " + (await talk(about: prompt))
         unsavedRequest = prompt
-        if passed { await commitInAuto() }
-    }
-    if settings.voice == true { voice.speak(spoken) }
-}
-
-@MainActor func commitInAuto() async {
-    guard modes.current == .auto, git.isRepository else { return }
-    if unsavedMixed.isEmpty {
-        await commit()
-        if offersPush { await push(asked: false) }
-    } else {
-        say("Not committed: \(unsavedMixed.sorted().joined(separator: ", ")) already had changes of yours. /commit saves everything in it.", .yellow)
-    }
-}
-
-let plans = PlanStore(root: workspace.root)
-
-@MainActor func showPlan(_ plan: Plan) {
-    say(plan.steps.enumerated().map { "\($1.done ? "✓" : " ") \($0 + 1). \($1.text)" }.joined(separator: "\n"))
-    say(plan.next == nil ? "Every step is done." : "/go starts. To change the steps, edit \((plans.url.path as NSString).abbreviatingWithTildeInPath)", .dim)
-}
-
-@MainActor func writePlan(_ request: String) async {
-    if chatView { screen.setActivity("Planning") }
-    let made = Mutex<Plan?>(nil)
-    _ = await interrupts.run {
-        do {
-            let plan = try await makePlan(for: request, facts: await toolbox.projectFacts(for: request), model: model)
-            made.withLock { $0 = plan }
-        } catch { say(explain(error), .yellow) }
-        return true
-    }
-    guard let plan = made.withLock({ $0 }) else { say("No plan was made.", .yellow); return }
-    do { try plans.save(plan) } catch { say("The plan could not be saved.", .yellow); return }
-    showPlan(plan)
-}
-
-/// Does the open steps in order. Stops at the first one that does not work out.
-@MainActor func followPlan() async {
-    guard modes.current != .plan else { say("Plan mode changes nothing. Switch to /manual, /edit or /auto first.", .yellow); return }
-    guard let start = plans.load(), start.next != nil else { say("No open steps. Make a plan with /plan followed by what you want.", .yellow); return }
-    var files: Set<String> = []
-    turnChange = ""
-    // Read again each time, because the user may edit the plan meanwhile.
-    while var plan = plans.load(), let index = plan.next {
-        let step = plan.steps[index].text
-        say("Step \(index + 1) of \(plan.steps.count): \(step)", .bold)
-        if chatView { screen.setActivity("Working on step \(index + 1)") }
-        let finished = await reply(to: plan.request(for: index))
-        let changed = await toolbox.changed
-        await noteChanges()
-        files.formUnion(changed)
-        guard finished, !changed.isEmpty else {
-            say("Stopped: this step changed nothing. Edit the plan or mark the step with [x], then /go again.", .yellow)
-            break
+        if modes.current == .auto, passed, git.isRepository {
+            if unsavedMixed.isEmpty {
+                await commit()
+                if offersPush { await push(asked: false) }
+            } else {
+                say("Not committed: \(unsavedMixed.sorted().joined(separator: ", ")) already had changes of yours. /commit saves everything in it.", .yellow)
+            }
         }
-        guard await testChanges() else { say("Stopped at step \(index + 1), because the tests fail.", .yellow); break }
-        plan = plans.load() ?? plan
-        guard plan.steps.indices.contains(index), plan.steps[index].text == step else { say("Stopped: the plan was edited. /go continues.", .yellow); break }
-        plan.steps[index].done = true
-        do { try plans.save(plan) } catch { say("The plan could not be saved.", .yellow); break }
     }
-    guard !files.isEmpty else { return }
-    unsavedRequest = start.goal
-    let complete = plans.load().map { $0.next == nil } ?? false
-    if complete { say("✓ Every step is done. Changed: \(files.sorted().joined(separator: ", "))", .green) }
-    guard chatView else { return }
-    await showPicture(of: files)
-    let spoken = await talk(about: start.goal)
-    if complete { await commitInAuto() }
     if settings.voice == true { voice.speak(spoken) }
 }
 
@@ -475,9 +411,6 @@ var awaitsLook = false
         } else {
             say("\(mode.title) is off in your home folder. Start siri inside a project to use it.", .yellow)
         }
-    case _ where prompt.hasPrefix("/plan "): await writePlan(prompt.dropFirst(6).trimmingCharacters(in: .whitespaces))
-    case "/steps": if let plan = plans.load() { showPlan(plan) } else { say("No plan yet. Make one with /plan followed by what you want.") }
-    case "/go": await followPlan()
     case "/new":
         await agent.reset()
         news.withLock { $0 = [] }

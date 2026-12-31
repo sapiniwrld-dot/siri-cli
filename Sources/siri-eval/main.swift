@@ -8,10 +8,16 @@ import SiriCore
 import Synchronization
 
 struct AutoApprover: UserInterface {
-    func note(_ text: String) {}
+    /// Prints each step as it happens: a session that runs out of memory loses
+    /// its transcript.
+    var live = false
+    func note(_ text: String) { if live { print("      . \(text)") } }
     func output(_ text: String) {}
     func show(_ title: String, preview: [PreviewLine]) {}
-    func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool { title != "run command" }
+    func approve(_ title: String, preview: [PreviewLine], question: String) -> Bool {
+        if live { print("      ? \(title)") }
+        return title != "run command"
+    }
 }
 /// Notes what would open; the evaluation never opens apps.
 let opened = Mutex<[String]>([])
@@ -200,12 +206,12 @@ for task in tasks {
     let before = contents(folder)
     let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
     opened.withLock { $0 = [] }
-    await toolbox.beginRequest(mayRemove: asksToRemove(task.prompt))
+    await toolbox.beginRequest(task.prompt, mayRemove: asksToRemove(task.prompt))
     let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
     let reply = Mutex("")
     var ok = true
     let begun = Date.now
-    let work = Task.detached { try await agent.send(task.prompt) { text in reply.withLock { $0 += text } } }
+    let work = Task.detached { try await agent.send(task.prompt, resume: { await toolbox.resume(interrupted: $0) }) { text in reply.withLock { $0 += text } } }
     let limit = Task.detached { try await Task.sleep(for: .seconds(20)); work.cancel() }
     defer { limit.cancel() }
     do { try await work.value } catch { ok = false; reply.withLock { $0 += " ERROR: \(error)" } }
@@ -244,7 +250,7 @@ if only.map({ "test loop".contains($0) }) ?? true {
         let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
         func ask(_ prompt: String) async {
             await toolbox.beginRequest()
-            let work = Task.detached { try await agent.send(prompt) { _ in } }
+            let work = Task.detached { try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
             let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
             if let error = await work.result.failure { print("      test loop: \(error)") }
             limit.cancel()
@@ -269,8 +275,9 @@ if only.map({ "test loop".contains($0) }) ?? true {
     }
     print("test loop \(right)/\(loops.count)")
 }
-// Requests with several parts, sent directly and through a plan.
-if only.map({ "planning".contains($0) }) ?? true {
+// Requests with several parts. Splitting them into planned steps did worse, see
+// docs/design-v4.md.
+if only.map({ "several".contains($0) }) ?? true {
     let bigTasks: [Case] = [
         Case(name: "four functions", files: ["calc.py": calc], prompt: "In calc.py, fix add(), which subtracts. Also add multiply(a, b), and add divide(a, b), which returns None when b is 0.", check: "from calc import *; assert add(2,3)==5 and double(2)==4 and multiply(3,4)==12 and divide(6,3)==2 and divide(1,0) is None"),
         Case(name: "two files", files: ["shop/tax.py": "RATE = 0.05\n", "shop/cart.py": "from tax import RATE\n\ndef total(price):\n    return price * (1 + RATE)\n"], prompt: "Rename RATE to TAX_RATE in shop/tax.py and shop/cart.py, and set it to 0.5.", check: "sys.path.insert(0, 'shop'); import tax, cart; assert tax.TAX_RATE==0.5 and not hasattr(tax,'RATE') and cart.total(100)==150"),
@@ -278,44 +285,33 @@ if only.map({ "planning".contains($0) }) ?? true {
         Case(name: "empty lists", files: ["stats.py": "def average(xs):\n    return sum(xs) / len(xs)\n\ndef largest(xs):\n    return max(xs)\n"], prompt: "In stats.py, make average and largest return 0 for an empty list, and add smallest(xs), which also returns 0 for an empty list.", check: "from stats import *; assert average([])==0 and largest([])==0 and smallest([])==0 and average([1,3])==2 and largest([1,3])==3 and smallest([1,3])==1"),
         Case(name: "code and settings", files: ["config.json": "{\n  \"port\": 8080\n}\n", "app.py": "def port(value=None):\n    return value or 8080\n"], prompt: "Change the port to 9000 in config.json and in app.py, and add \"host\": \"localhost\" to config.json.", check: "import json; from app import port; c=json.load(open('config.json')); assert c=={'port':9000,'host':'localhost'} and port()==9000 and port(5)==5"),
     ]
-    var scores = [0, 0]
+    var right = 0
     for task in bigTasks {
-        for planned in [false, true] {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: folder) }
-            for (name, text) in task.files {
-                let url = folder.appendingPathComponent(name)
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(text.utf8).write(to: url)
-            }
-            let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
-            let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
-            func ask(_ prompt: String) async {
-                await toolbox.beginRequest(mayRemove: asksToRemove(task.prompt))
-                let work = Task.detached { try await agent.send(prompt) { _ in } }
-                let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
-                if let error = await work.result.failure { print("      planning: \(error)") }
-                limit.cancel()
-                if trace { print(lastTurn(of: await agent.transcript)) }
-            }
-            let begun = Date.now
-            var steps: [String] = []
-            if planned {
-                if var plan = try? await makePlan(for: task.prompt, facts: toolbox.projectFacts(for: task.prompt), model: model) {
-                    steps = plan.steps.map(\.text)
-                    while let index = plan.next {
-                        await ask(plan.request(for: index))
-                        plan.steps[index].done = true
-                    }
-                }
-            } else { await ask(task.prompt) }
-            let ok = try passes(task.check!, in: folder)
-            if ok { scores[planned ? 1 : 0] += 1 }
-            print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  \(planned ? "planned" : "direct"): \(task.name)" + steps.map { "\n      step: \($0)" }.joined())
-            if !ok { for name in task.files.keys.sorted() + ["greet.py"] { if let text = try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) { print("      \(name): \(text.debugDescription)") } } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (name, text) in task.files {
+            let url = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
         }
+        let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
+        let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+        func ask(_ prompt: String) async {
+            await toolbox.beginRequest(task.prompt, mayRemove: asksToRemove(task.prompt))
+            let work = Task.detached { try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
+            let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
+            if let error = await work.result.failure { print("      several: \(error)") }
+            limit.cancel()
+            if trace { print(lastTurn(of: await agent.transcript)) }
+        }
+        let begun = Date.now
+        await ask(task.prompt)
+        let ok = try passes(task.check!, in: folder)
+        if ok { right += 1 }
+        print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  several: \(task.name)")
+        if !ok { for name in task.files.keys.sorted() + ["greet.py"] { if let text = try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) { print("      \(name): \(text.debugDescription)") } } }
     }
-    print("planning: \(scores[1])/\(bigTasks.count) with a plan, \(scores[0])/\(bigTasks.count) directly")
+    print("several \(right)/\(bigTasks.count)")
 }
 // What the app says after a change must be true. Each explanation is asked three times.
 if only.map({ "talk".contains($0) }) ?? true {
@@ -331,13 +327,14 @@ if only.map({ "talk".contains($0) }) ?? true {
         Talk(name: "new function", request: "Add a function largest(xs) to stats.py.", change: "stats.py\n  1  def average(xs):\n  2      return sum(xs) / len(xs)\n+ 3  \n+ 4  def largest(xs):\n+ 5      return max(xs)\n", must: "largest|biggest|maximum|highest", mustNot: "average (was|is|has been|now) (chang|fix|updat|replac)|bug"),
     ]
     let agent = Agent(model: model, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
-    var right = 0
+    var right = 0, words = 0
     for talk in talks {
         for _ in 1...3 {
             let said = Mutex("")
             try? await agent.talk(about: talk.request, change: talk.change, news: talk.news) { text in said.withLock { $0 += text } }
             let text = said.withLock { $0 }.trimmingCharacters(in: .whitespacesAndNewlines)
             func has(_ pattern: String) -> Bool { text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }
+            words += text.split(whereSeparator: \.isWhitespace).count
             var faults: [String] = []
             if !has(talk.must) { faults.append("leaves out the main point") }
             if has(talk.mustNot) { faults.append("wrong claim") }
@@ -350,7 +347,73 @@ if only.map({ "talk".contains($0) }) ?? true {
             if trace || !faults.isEmpty { print("\(faults.isEmpty ? "pass" : "FAIL")  talk: \(talk.name)\(faults.isEmpty ? "" : " (\(faults.joined(separator: ", ")))") <- \(text.replacing("\n", with: " "))") }
         }
     }
-    print("talk \(right)/\(talks.count * 3)")
+    print("talk \(right)/\(talks.count * 3), \(words / (talks.count * 3)) words on average")
+}
+// One request that needs more memory and tool calls than one session has.
+// SIRI_EVAL_NO_RESUME=1 shows what happens without going on by itself.
+if only.map({ "big".contains($0) }) ?? true {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)"), count = 10
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    func text(_ n: Int, limit: Int) -> String { "LIMIT = \(limit)\n\n" + (1...40).map { "def step_\(n)_\($0)(x):\n    return x + \($0)\n" }.joined(separator: "\n") }
+    for n in 1...count { try Data(text(n, limit: 10).utf8).write(to: folder.appendingPathComponent("part\(n).py")) }
+    let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(live: trace), launch: noteOpening)
+    let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+    let resumes = ProcessInfo.processInfo.environment["SIRI_EVAL_NO_RESUME"] == nil, parts = Mutex(1), written = Mutex(0), begun = Date.now
+    let request = "Change LIMIT from 10 to 25 in all \(count) files, part1.py to part\(count).py."
+    await toolbox.beginRequest(request)
+    let work = Task.detached {
+        try await agent.send(request, resume: { interrupted in
+            guard resumes else { return interrupted ? .stop : .done }
+            let next = await toolbox.resume(interrupted: interrupted)
+            if trace {
+                let used = (try? await agent.usage().used) ?? -1
+                print("--- part \(parts.withLock { $0 }) ended after \(Int(Date.now.timeIntervalSince(begun)))s, interrupted \(interrupted), \(used) tokens, \(written.withLock { $0 }) characters of reply so far, next: \(next)\n" + lastTurn(of: await agent.transcript))
+            }
+            if case .with = next { parts.withLock { $0 += 1 } }
+            return next
+        }) { text in written.withLock { $0 += text.count } }
+    }
+    let limit = Task.detached { try await Task.sleep(for: .seconds(240)); work.cancel() }
+    let error = await work.result.failure
+    limit.cancel()
+    let files = (1...count).map { (try? String(contentsOf: folder.appendingPathComponent("part\($0).py"), encoding: .utf8)) ?? "" }
+    let right = (1...count).filter { files[$0 - 1] == text($0, limit: 25) }.count, damaged = (1...count).filter { files[$0 - 1] != text($0, limit: 25) && files[$0 - 1] != text($0, limit: 10) }.count
+    if trace, let error { print("--- error type \(type(of: error)): \(String(reflecting: error).prefix(600))") }
+    print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "big\(right)/\(count) files, \(damaged) damaged, \(parts.withLock { $0 }) parts, error: \(error.map { "\($0)".prefix(100).description } ?? "none")")
+}
+// Answers must be short and direct, and still correct. Each is asked twice.
+if only.map({ "direct".contains($0) }) ?? true {
+    let questions: [(ask: String, must: String)] = [
+        ("What does double() in calc.py do?", "2|twice|two|doubl"), ("Which function in calc.py is wrong, and why?", "subtract|minus|-"),
+        ("What is the difference between a list and a tuple in Python?", "immutable|(can ?not|can't|not) (be )?(chang|modif|mutable)"), ("What does git stash do?", "sav|stor|shelv"),
+        ("Is it safe to store passwords in plain text?", "\\bno\\b|not|never"), ("What does HTTP status 404 mean?", "not (be )?found|not exist"),
+    ]
+    let fluff = "^(sure|certainly|of course|absolutely|great|okay|ok[,.!]|hi|hello|i'd be|i can|i'll|let me|let's)\\b|hope (this|that) helps|let me know|feel free|happy to help|in (summary|conclusion)|anything else|would you like|robust|seamless|leverag|powerful"
+    var right = 0, words = 0, padded = 0
+    for (question, must) in questions {
+        for _ in 1...2 {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(calc.utf8).write(to: folder.appendingPathComponent("calc.py"))
+            let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
+            let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+            let reply = Mutex("")
+            let work = Task.detached { try await agent.send(question) { text in reply.withLock { $0 += text } } }
+            let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
+            _ = await work.result
+            limit.cancel()
+            let said = reply.withLock { $0 }.trimmingCharacters(in: .whitespacesAndNewlines)
+            func has(_ pattern: String) -> Bool { said.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }
+            let good = has(must), wordy = has(fluff), count = said.split(whereSeparator: \.isWhitespace).count
+            if good { right += 1 }
+            if wordy { padded += 1 }
+            words += count
+            if trace || !good || wordy { print("\(good ? "pass" : "FAIL")  direct: \(question) (\(count) words\(wordy ? ", fluff" : "")) <- \(said.replacing("\n", with: " ").prefix(300))") }
+        }
+    }
+    print("direct \(right)/\(questions.count * 2) correct, \(padded) with fluff, \(words / (questions.count * 2)) words on average")
 }
 // A chat several times longer than the model's memory must keep working.
 if only.map({ "long chat".contains($0) }) ?? true {
@@ -367,8 +430,8 @@ if only.map({ "long chat".contains($0) }) ?? true {
     var right = 0, most = 0, sum = 0, errors: [String] = []
     func ask(_ prompt: String, expecting word: String) async {
         let reply = Mutex("")
-        await toolbox.beginRequest(mayRemove: asksToRemove(prompt))
-        do { try await agent.send(prompt, canRetry: { await !toolbox.acted }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
+        await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
+        do { try await agent.send(prompt, resume: { await toolbox.resume(interrupted: $0) }, onCompact: { summaries.withLock { $0 += 1 } }) { text in reply.withLock { $0 += text } } } catch { errors.append("\(error)".prefix(120).description) }
         let used = (try? await agent.usage().used) ?? 0
         most = max(most, used); sum += used
         if trace { print("      [\(used) tokens] \(prompt)\n" + lastTurn(of: await agent.transcript)) }

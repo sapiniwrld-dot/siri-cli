@@ -1,6 +1,16 @@
 import Foundation
 import FoundationModels
 
+/// How a request goes on after the model stopped.
+public enum Resume: Equatable, Sendable {
+    /// Finished.
+    case done
+    /// Not finished; the text says what is already done and how to go on.
+    case with(String)
+    /// Cut short, and going on would not help.
+    case stop
+}
+
 public actor Agent {
     public typealias TokenCounter = @Sendable ([Transcript.Entry]) async throws -> Int
 
@@ -40,25 +50,48 @@ public actor Agent {
 
     /// Sends a prompt and passes each new piece of the reply to `onText`.
     /// Makes room first when needed, so a chat can go on without end.
-    /// `canRetry` says whether sending the prompt a second time is harmless.
-    public func send(_ prompt: String, canRetry: @Sendable () async -> Bool = { false }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
+    /// When a big request fills the memory or uses up its tool calls, `resume`
+    /// says how to go on in a fresh session.
+    public func send(_ prompt: String, resume: @Sendable (_ interrupted: Bool) async -> Resume = { $0 ? .stop : .done }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
         try await makeRoom(onCompact: onCompact)
-        let before = session.transcript
-        do {
-            try await stream(prompt, onText: onText)
-        } catch let error as LanguageModelError {
-            guard case .contextSizeExceeded = error else { throw error }
-            onCompact()
-            guard await canRetry() else {
-                // Changes may already have been approved, so the user decides.
+        var before = session.transcript, message = prompt
+        let usesTools = await needsTools(prompt)
+        for part in 0... {
+            var full: LanguageModelError?
+            do {
+                try await stream(message, usesTools: usesTools, onText: onText)
+            } catch let error as LanguageModelError {
+                guard case .contextSizeExceeded = error else { throw error }
+                full = error
+            }
+            switch await resume(full != nil) {
+            case .done: return
+            case .with(let note) where part < Self.maxParts:
+                message = prompt + "\n\n" + note
+                onText("\n")
+            default:
+                guard let full else { return }
+                onCompact()
                 try await compact()
+                throw full
+            }
+            // The next part starts without what this one read. The chat before it
+            // is only shortened when it takes much room.
+            do {
+                try Task.checkCancellation()
+                restart(with: before)
+                if try await countTokens(Array(before)) > contextSize / 4 { try await compact(keeping: 0) }
+                before = session.transcript
+            } catch {
+                // Stopped by the user: the chat still has to know what was done.
+                restart(with: Array(before) + [.prompt(.init(segments: [.text(.init(content: message))])), .response(.init(assetIDs: [], segments: [.text(.init(content: "I was stopped before this was finished."))]))])
                 throw error
             }
-            restart(with: before)
-            try await compact(keeping: 0)
-            try await stream(prompt, onText: onText)
         }
     }
+
+    /// A last safeguard; `resume` itself ends much earlier.
+    static let maxParts = 200
 
     /// Above half full, old tool results go. If that is not enough, older turns
     /// become a summary.
@@ -70,10 +103,10 @@ public actor Agent {
         try await compact()
     }
 
-    private func stream(_ prompt: String, onText: @Sendable (String) -> Void) async throws {
+    private func stream(_ prompt: String, usesTools: Bool, onText: @Sendable (String) -> Void) async throws {
         var printed = ""
         // Without a limit the model occasionally repeats itself forever.
-        let options = GenerationOptions(maximumResponseTokens: contextSize / 4, toolCallingMode: await needsTools(prompt) ? .allowed : .disallowed)
+        let options = GenerationOptions(maximumResponseTokens: contextSize / 4, toolCallingMode: usesTools ? .allowed : .disallowed)
         for try await snapshot in session.streamResponse(to: prompt, options: options) {
             try Task.checkCancellation()
             let piece = newText(in: snapshot.content, after: printed)
@@ -114,9 +147,11 @@ public actor Agent {
         // About 3 characters per token leaves room for the reply.
         let text = trim(plainText(old.flatMap { $0 }), to: contextSize * 3 / 2)
         let writer = LanguageModelSession(model: model, instructions: "You summarize conversations.")
-        let summary = try await writer.respond(
+        // Without a summary the recap still lists the user's own messages.
+        let summary = (try? await writer.respond(
             to: "Summarize this conversation in under 150 words. Keep facts the user stated, file names, changes made and unfinished requests.\n\n\(text)"
-        ).content
+        ).content) ?? "Not available."
+        try Task.checkCancellation()
         restart(with: summaryTurn(summary, of: old) + recent.flatMap { $0 })
     }
 
@@ -132,7 +167,7 @@ public actor Agent {
 public func explain(_ error: any Error) -> String {
     if let error = error as? LanguageModelError {
         switch error {
-        case .contextSizeExceeded: return "That request needed more text than the model can hold. The chat was shortened; check any changes, then ask for a smaller step."
+        case .contextSizeExceeded: return "This step was too big for the model's memory. Your files and this chat are fine, and you can keep going: ask for one file or one function at a time."
         case .guardrailViolation: return "Apple's safety filter blocked this request or reply."
         case .refusal: return "The model declined this request."
         case .rateLimited: return "The model is busy. Try again shortly."
