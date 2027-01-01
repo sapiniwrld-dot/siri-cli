@@ -2,12 +2,14 @@ import Foundation
 import Synchronization
 
 private let savedTerminal = Mutex<termios?>(nil)
+private let changedBackground = Mutex(false)
 
 /// Puts the terminal back to normal. Runs on every exit, including signals.
 private func restoreTerminal() {
     savedTerminal.withLock { saved in
         guard var settings = saved else { return }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &settings)
+        if changedBackground.withLock({ $0 }) { FileHandle.standardOutput.write(Data(Background.restore.utf8)) }
         FileHandle.standardOutput.write(Data("\u{1B}[?2004l\u{1B}[?25h\u{1B}[0m\n\n\n".utf8))
         saved = nil
     }
@@ -46,8 +48,8 @@ public final class Screen: Sendable {
     private let modes: ModeSwitch
     private let onEvent: @Sendable (Event) -> Void
 
-    public init(modes: ModeSwitch, look: Settings.Look, onEvent: @escaping @Sendable (Event) -> Void) {
-        state = Mutex(State(theme: Theme(look: look)))
+    public init(modes: ModeSwitch, look: Settings.Look, background: Background? = nil, onEvent: @escaping @Sendable (Event) -> Void) {
+        state = Mutex(State(theme: Theme(look: look, background: background)))
         self.modes = modes
         self.onEvent = onEvent
     }
@@ -64,6 +66,7 @@ public final class Screen: Sendable {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &settings)
         state.withLock { state in
             measure(&state)
+            paint(state.theme.background)
             // Scroll old content up, so the box starts at the bottom.
             emit("\u{1B}[?2004h" + String(repeating: "\n", count: state.rows))
             redraw(&state, adding: Self.header(state, subtitle: subtitle))
@@ -72,10 +75,21 @@ public final class Screen: Sendable {
         thread.start()
     }
 
-    /// Switches between the colorful and the black and white look.
-    public func setLook(_ look: Settings.Look, subtitle: String) {
+    /// Nil gives the terminal its own colors back.
+    private func paint(_ background: Background?) {
+        if let background {
+            changedBackground.withLock { $0 = true }
+            emit(background.escape)
+        } else if changedBackground.withLock({ let old = $0; $0 = false; return old }) {
+            emit(Background.restore)
+        }
+    }
+
+    /// Switches the colors of the text and the background.
+    public func setLook(_ look: Settings.Look, background: Background?, subtitle: String) {
         state.withLock { state in
-            state.theme = Theme(look: look)
+            state.theme = Theme(look: look, background: background)
+            paint(background)
             redraw(&state, adding: Self.header(state, subtitle: subtitle))
         }
     }
@@ -89,9 +103,9 @@ public final class Screen: Sendable {
 
     /// The numbered list of looks, each drawn in its own colors.
     public func looks() {
-        add { _, _ in
+        add { current, _ in
             Settings.Look.allCases.enumerated().map { index, look in
-                let theme = Theme(look: look)
+                let theme = Theme(look: look, background: current.background)
                 return theme.text("  \(index + 1)  ") + theme.glow("●●●●●●", span: 6) + theme.text("  \(look.title)")
             }
         }

@@ -47,6 +47,7 @@ Edit and Auto are not available in your home folder. Commands that run without a
 | Command | |
 |---|---|
 | `/look` | change the colors; the first start asks for them |
+| `/background` | change the background: White, or the iMac G3 colors Bondi Blue, Blueberry, Strawberry, Tangerine, Lime, Grape and Graphite, or any color as `#rrggbb`; `off` gives the terminal its own back |
 | `/voice` | read replies aloud, or stop |
 | `/test`, `/test <command>`, `/test off` | run the tests, or choose the command |
 | `/commit`, `/push` | save this chat's changes to git; send them after asking |

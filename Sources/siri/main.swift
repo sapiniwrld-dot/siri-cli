@@ -22,6 +22,7 @@ let help = """
 /undo      revert the last file change (not command effects)
 /context   show how full the chat is
 /look      change the colors
+/background  change the background: white, bondi, lime, #rrggbb, or off
 /exit      quit
 Ctrl-C     stop the reply, clear the box, or quit
 Option-Return adds a line. Up and Down recall messages.
@@ -99,7 +100,7 @@ let chatView = arguments.isEmpty && terminal.isInteractive
 let (messages, inbox) = AsyncStream.makeStream(of: String.self)
 var settings = Settings.load()
 let subtitle = "On-device · " + (workspace.root as NSString).abbreviatingWithTildeInPath
-let screen = Screen(modes: modes, look: settings.look) { event in
+let screen = Screen(modes: modes, look: settings.look, background: settings.background.flatMap(Background.init(choice:))) { event in
     switch event {
     case .message(let text): inbox.yield(text)
     case .interrupt: voice.stop(); interrupts.cancel()
@@ -392,10 +393,23 @@ var awaitsLook = false
     awaitsLook = true
 }
 
+@MainActor func setBackground(_ choice: String) {
+    guard chatView else { say("The background can only be changed in the chat view."); return }
+    let found = Background(choice: choice), off = ["off", "none", "system", "default"].contains(choice.lowercased())
+    guard found != nil || off else {
+        say("Backgrounds: " + Background.all.map(\.title).joined(separator: ", ") + ". Type /background and a name, a color such as #ffcc00, or off.")
+        return
+    }
+    settings.background = found?.key
+    screen.setLook(settings.look, background: found, subtitle: subtitle)
+    say(found.map { "\($0.title) it is. If nothing changed, this terminal does not allow it; /background off goes back." } ?? "The background is the terminal's own again.", .dim)
+    do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
+}
+
 @MainActor func setLook(_ look: Settings.Look) {
     settings.look = look
     settings.choseLook = true
-    if chatView { screen.setLook(look, subtitle: subtitle) }
+    if chatView { screen.setLook(look, background: settings.background.flatMap(Background.init(choice:)), subtitle: subtitle) }
     say("\(look.title) it is.", .dim)
     do { try settings.save() } catch { say("This choice could not be saved.", .yellow) }
 }
@@ -432,6 +446,8 @@ var awaitsLook = false
             say("\(used) of \(limit) tokens in the model's memory now. Older messages are summarized when it fills up, so the chat has no limit.", .dim)
         } catch { say(explain(error), .yellow) }
     case "/look": askForLook()
+    case "/background": setBackground("")
+    case _ where prompt.hasPrefix("/background "): setBackground(prompt.dropFirst(12).trimmingCharacters(in: .whitespaces))
     case _ where prompt.hasPrefix("/look "):
         if let look = Settings.Look(choice: String(prompt.dropFirst(6))) { setLook(look) } else { askForLook() }
     case _ where prompt == "/memory" || prompt.hasPrefix("/remember ") || prompt.hasPrefix("/forget"): await handleMemory(prompt)

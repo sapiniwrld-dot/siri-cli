@@ -16,6 +16,10 @@ struct Theme: Sendable {
 
     let color: Color
     let stops: [RGB]
+    var background: Background? = nil
+
+    /// Used instead of the terminal's own colors when the background is changed.
+    static let styleColors: [Style: RGB] = [.red: (255, 59, 48), .green: (40, 180, 70), .yellow: (230, 160, 0), .dim: (128, 128, 128)]
 
     static func stops(for look: Settings.Look) -> [RGB] {
         switch look {
@@ -30,7 +34,8 @@ struct Theme: Sendable {
 
     init(color: Color) { self.color = color; stops = Self.stops(for: .color) }
 
-    init(look: Settings.Look) {
+    init(look: Settings.Look, background: Background? = nil) {
+        self.background = background
         let detected = Self.detect()
         color = look == .mono && detected != .none ? .mono : detected
         stops = Self.stops(for: look)
@@ -66,6 +71,9 @@ struct Theme: Sendable {
     func text(_ text: String, _ style: Style? = nil) -> Line {
         let safe = sanitize(text.replacing("\t", with: "    ")).replacing("\n", with: " ")
         guard let style, color != .none else { return Line(ansi: safe, width: SiriCore.width(safe)) }
+        if let background, color != .mono, let plain = Self.styleColors[style] {
+            return Line(ansi: code(background.readable(plain, at: 4.5)) + safe + "\u{1B}[0m", width: SiriCore.width(safe))
+        }
         return Line(ansi: "\u{1B}[\(style.rawValue)m\(safe)\u{1B}[0m", width: SiriCore.width(safe))
     }
 
@@ -75,7 +83,8 @@ struct Theme: Sendable {
         guard color != .none else { return Line(ansi: safe, width: SiriCore.width(safe)) }
         var out = bold ? "\u{1B}[1m" : "", column = start
         for character in safe {
-            out += code(gradient(Double(column) / Double(max(1, span)) * 0.6 + phase)) + String(character)
+            let shade = gradient(Double(column) / Double(max(1, span)) * 0.6 + phase)
+            out += code(background?.readable(shade, at: 3) ?? shade) + String(character)
             column += SiriCore.width(character)
         }
         return Line(ansi: out + reset, width: column - start)

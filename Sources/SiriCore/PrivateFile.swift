@@ -34,6 +34,8 @@ public struct Settings: Codable, Sendable {
     public var look = Look.color
     /// Missing until the user has answered the first question about colors.
     public var choseLook: Bool? = nil
+    /// The color behind the chat, by name or as `#rrggbb`. Missing: the terminal's own.
+    public var background: String? = nil
     /// Whether replies are read aloud.
     public var voice: Bool? = nil
     /// Test commands the user chose, by project folder.
