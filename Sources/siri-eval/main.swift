@@ -160,7 +160,27 @@ setvbuf(stdout, nil, _IOLBF, 0)
 // and test loops, and for the small tasks that fail.
 let trace = ProcessInfo.processInfo.environment["SIRI_EVAL_TRACE"] != nil
 let only = ProcessInfo.processInfo.environment["SIRI_EVAL_ONLY"]
-let tasks = allTasks.filter { only == nil || $0.name.contains(only!) }
+let tasks = allTasks.filter { only == nil || $0.name.contains(only!) } + (only == "speaks" ? speakingCases.map(\.task) : [])
+// Prove the new checks without the model: each must reject the bug and accept the solution.
+if ProcessInfo.processInfo.environment["SIRI_EVAL_PROVE_SPEAKS"] != nil {
+    var failed = false
+    for item in speakingCases {
+        guard let command = item.task.shell, let needs = item.task.needs, let (name, original) = item.task.files.first else { failed = true; continue }
+        if try !passesShell("command -v \(needs)", in: FileManager.default.temporaryDirectory) { print("skip  \(item.task.name): \(needs) is not installed"); continue }
+        var results: [Bool] = []
+        for source in [original, item.solution] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("speaks-proof-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try source.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            results.append(try passesShell(command, in: folder))
+        }
+        let ok = results == [false, true]
+        failed = failed || !ok
+        print("\(ok ? "pass" : "FAIL")  \(item.task.name): bug rejected, solution accepted")
+    }
+    exit(failed ? 1 : 0)
+}
 let model = SystemLanguageModel.default
 guard model.isAvailable else { print("The on-device model is not available."); exit(1) }
 let instructions = try CommandLine.arguments.dropFirst().first.map { try String(contentsOfFile: $0, encoding: .utf8) } ?? codingInstructions
