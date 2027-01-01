@@ -87,3 +87,7 @@ Commits stay local. Pushing to GitHub is a separate step when you ask; "Siri" is
   6. Turn Wi-Fi off (you do this) and confirm it still answers.
 - Run a fixed set of 10 small coding tasks and put the actual pass rate in the README.
 - From a new shell, `which siri` prints `~/.local/bin/siri`, expanded to its full path.
+
+## Small web apps
+
+In terminal chat, a request for a small app can produce a single HTML page in the project. Saving uses the existing workspace checks, approvals for the selected mode, and undo. After saving, the page opens in the default browser without a separate question, as requested by the user; asking to run it again opens that page. Automatic checks are limited and must not be described as proof that every feature works. A tracker change that would hide saved fields is refused until migration is supported.

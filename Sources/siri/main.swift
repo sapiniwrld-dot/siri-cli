@@ -45,6 +45,7 @@ if arguments.first == "--render", arguments.count == 4 {
     let paths = arguments.dropFirst().map { URL(fileURLWithPath: $0) }
     exit(await PageRenderer.render(paths[0], in: paths[1], to: paths[2]) ? 0 : 1)
 }
+if arguments.first == "--check-page" { exit(await checkPageCommand(Array(arguments.dropFirst()))) }
 if arguments.first == "--ask" {
     // Used by shortcuts, possibly while the Mac is locked: no tools and no memories.
     let input = (try? FileHandle.standardInput.read(upToCount: 8_000)) ?? Data()
@@ -192,11 +193,95 @@ let git = Git(root: workspace.root)
 var unsaved: Set<String> = [], unsavedMixed: Set<String> = [], unsavedRequest = ""
 let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent("siri-picture-\(getpid())/page.png")
 
+/// The page built last, for "make it blue".
+var built: (path: String, idea: String)?
+
+/// Turns an idea into a page that was tried out, or changes the last one.
+/// False when the message is ordinary work.
+@MainActor func build(_ prompt: String) async -> Bool {
+    guard chatView else { return false }
+    if let built, opensBuild(prompt), let page = await toolbox.pageFile(built.path) {
+        if NSWorkspace.shared.open(page) {
+            say("Opened \(built.path) in your browser.", .dim)
+            tell("the user opened \(built.path)")
+        } else {
+            say("It could not be opened. Open \(built.path) yourself.", .yellow)
+        }
+        return true
+    }
+    guard modes.current != .plan else { return false }
+    let isWeb = FileManager.default.fileExists(atPath: workspace.root + "/package.json")
+    var before: String?
+    if let built { before = await toolbox.page(built.path) }
+    let change = before != nil && changesBuild(prompt) && (buildIdea(in: prompt) == nil || prompt.contains(/\b(?:it|this|that)\b/.ignoresCase()))
+    let path: String, idea: String
+    if change { (path, idea) = built! } else {
+        guard let found = buildIdea(in: prompt, inWebProject: isWeb) else { return false }
+        before = nil
+        (path, idea) = (await toolbox.freeFolder(found.folder) + "/index.html", found.text)
+    }
+    let current = before
+    lastReply.withLock { $0 = "" }
+    await toolbox.beginRequest()
+    say(change ? "Changing \(path)" : "Building \(path)", .dim)
+    let saved = Mutex(false)
+    _ = await interrupts.run {
+        do {
+            // "It does not work" says little; what fails on the page says more.
+            var known: [String] = []
+            if change, let current, prompt.contains(/\b(?:fix|broken|work|works|working|bug|error|nothing)\b/.ignoresCase()) {
+                screen.setActivity("Checking the page")
+                known = await tryOut(current, isApp: !isSite(idea)) ?? []
+            }
+            let result = try await agent.buildPage(idea, current: current, change: change ? prompt : nil, known: known) { screen.setActivity($0) }
+            if result.unchanged {
+                let text = "I could not apply that request to this app. Please describe the change another way."
+                screen.line(text, .yellow)
+                await agent.record(prompt, reply: text)
+                return false
+            }
+            let answer = await toolbox.putPage(path, content: result.page, before: current)
+            guard answer == "Created." || answer == "Edited." else {
+                say(answer == Toolbox.refused ? "Nothing was saved. What should be different?" : answer, .yellow)
+                return false
+            }
+            let state = switch result.problems {
+            case nil: "I could not try it out, so please check it."
+            case []?: "The automatic check found no errors. Please try the page yourself, too."
+            case let found?: "These things still do not work:\n" + found.map { "- \($0)" }.joined(separator: "\n") + "\nSay \"fix it\" and I try again."
+            }
+            let text = (change ? "Changed \(path). " : "Built \(path). It is one file and needs no server. ") + state + "\nTell me in your own words what to change."
+            screen.stream(text)
+            screen.endStream()
+            lastReply.withLock { $0 = text }
+            await agent.record(prompt, reply: text)
+            saved.withLock { $0 = true }
+            return true
+        } catch {
+            say(Task.isCancelled ? "Stopped. Nothing was saved." : "I could not finish the page: \(explain(error)) Nothing was saved.", .yellow)
+            return false
+        }
+    }
+    guard saved.withLock({ $0 }) else { return true }
+    built = (path, change ? String("\(idea)\nLater wishes: \(prompt)".prefix(1_500)) : idea)
+    await noteChanges()
+    unsavedRequest = prompt
+    // The user asked for this: what was built opens by itself.
+    if let page = await toolbox.pageFile(path), NSWorkspace.shared.open(page) { say("Opened in your browser.", .dim) } else { say("It could not be opened. Open \(path) yourself.", .yellow) }
+    await showPicture(of: [path])
+    if settings.voice == true { voice.speak(lastReply.withLock { $0 }) }
+    return true
+}
+
 /// Everything that follows a reply: pictures, tests, git and speech.
 @MainActor func finish(_ prompt: String) async {
     guard chatView else { return }
     var spoken = lastReply.withLock { $0 }
     let files = await toolbox.changed
+    if files.isEmpty, claimsChange(spoken) {
+        say("Checked: no file was changed by this reply.", .yellow)
+        tell("the app checked that your last reply changed no file, although it said so")
+    }
     if !files.isEmpty {
         turnChange = ""
         await noteChanges()
@@ -457,6 +542,7 @@ var awaitsLook = false
     case "/new":
         await agent.reset()
         news.withLock { $0 = [] }
+        built = nil
         await toolbox.beginChat()
         sessionID = SessionStore.newID()
         say("New chat.", .dim)
@@ -490,7 +576,9 @@ var awaitsLook = false
     case "/commit": await commit()
     case "/push": await push(asked: true)
     case "/show":
-        if FileManager.default.fileExists(atPath: pictureFile.path) { NSWorkspace.shared.open(pictureFile) } else { say("No picture yet. One is taken when a web page changes.", .dim) }
+        if let built, let page = await toolbox.pageFile(built.path) {
+            NSWorkspace.shared.open(page)
+        } else if FileManager.default.fileExists(atPath: pictureFile.path) { NSWorkspace.shared.open(pictureFile) } else { say("No picture yet. One is taken when a web page changes.", .dim) }
     case "/voice", "/voice on", "/voice off":
         settings.voice = prompt == "/voice" ? settings.voice != true : prompt == "/voice on"
         voice.stop()
@@ -501,7 +589,9 @@ var awaitsLook = false
     case _ where prompt.hasPrefix("/") && !prompt.dropFirst().contains("/"): say("Unknown command. Try /help.")
     default:
         if chatView { screen.setActivity("Thinking") }
-        if await reply(to: prompt) {
+        if await build(prompt) {
+            await learn(from: prompt)
+        } else if await reply(to: prompt) {
             await finish(prompt)
             await learn(from: prompt)
         }

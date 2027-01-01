@@ -7,6 +7,8 @@ import FoundationModels
 import SiriCore
 import Synchronization
 
+if CommandLine.arguments.dropFirst().first == "--check-page" { exit(await checkPageCommand(Array(CommandLine.arguments.dropFirst(2)))) }
+
 struct AutoApprover: UserInterface {
     /// Prints each step as it happens: a session that runs out of memory loses
     /// its transcript.
@@ -531,6 +533,30 @@ if only.map({ "review".contains($0) }) ?? true {
         print("\(right ? "pass" : "FAIL")  review \(number + 1)\(item.expects == nil ? " (no bug)" : "") <- \(text.replacing("\n", with: " ").prefix(260))")
     }
     print("review: \(found)/\(reviews.filter { $0.expects != nil }.count) bugs found, \(quiet)/\(reviews.filter { $0.expects == nil }.count) good changes left alone")
+}
+// An idea must become a page that works, and a follow-up must change it.
+if only.map({ "build".contains($0) }) ?? true {
+    let ideas = [("alright cna we develop a serverless job tracker dashboard", "make it apple coded, and add a search box"), ("build me a tip calculator", "add a button that clears everything"), ("I want a website for my small bakery", "add our opening hours"),
+                 ("make a simple memory card game", "count the moves"), ("create a to-do list app", "let me mark things as important"), ("I need an expense tracker", "show the total per category")]
+    let agent = Agent(model: model, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+    var works = 0, total = 0
+    for (ask, wish) in ideas {
+        let idea = buildIdea(in: ask)
+        var page: String?
+        for change in [nil, wish] {
+            total += 1
+            let started = Date.now
+            do {
+                let result = try await agent.buildPage(idea!.text, current: page, change: change)
+                page = result.page
+                let good = result.problems == [] && !result.unchanged, name = idea!.folder + (change == nil ? "-1" : "-2")
+                if good { works += 1 }
+                if let folder = ProcessInfo.processInfo.environment["SIRI_EVAL_PAGES"] { try result.page.write(toFile: "\(folder)/\(name).html", atomically: true, encoding: .utf8) }
+                print("\(good ? "pass" : "FAIL")  build \(name) \(Int(Date.now.timeIntervalSince(started)))s \(result.unchanged ? "unchanged" : "") \(result.problems?.joined(separator: " | ").prefix(300) ?? "not tried out")")
+            } catch { print("FAIL  build \(idea?.folder ?? ask): \(error)") }
+        }
+    }
+    print("build: \(works)/\(total) pages work")
 }
 // Answers must be short and direct, and still correct. Each is asked twice.
 if only.map({ "direct".contains($0) }) ?? true {

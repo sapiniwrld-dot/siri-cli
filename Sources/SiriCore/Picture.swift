@@ -10,6 +10,13 @@ public func pageToShow(changed: Set<String>, root: String) -> String? {
     return [folder.isEmpty ? "index.html" : folder + "/index.html", "index.html"].first { FileManager.default.fileExists(atPath: root + "/" + $0) }
 }
 
+/// Blocks every web address.
+@MainActor func offlineRules() async -> WKContentRuleList? {
+    // These rules do not support "|", so each kind of address needs its own.
+    let block = "[" + ["https?", "wss?", "ftp"].map { #"{"trigger":{"url-filter":"^\#($0):"},"action":{"type":"block"}}"# }.joined(separator: ",") + "]"
+    return try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "siri-offline", encodedContentRuleList: block)
+}
+
 /// Draws a page to an image, in a separate process (`siri --render`) so that a
 /// page cannot crash or freeze the chat. Web addresses are blocked.
 @MainActor
@@ -27,9 +34,7 @@ public final class PageRenderer: NSObject, WKNavigationDelegate {
 
     public static func render(_ page: URL, in root: URL, to output: URL) async -> Bool {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        // These rules do not support "|", so each kind of address needs its own.
-        let block = "[" + ["https?", "wss?", "ftp"].map { #"{"trigger":{"url-filter":"^\#($0):"},"action":{"type":"block"}}"# }.joined(separator: ",") + "]"
-        guard let rules = try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "siri-offline", encodedContentRuleList: block) else { return false }
+        guard let rules = await offlineRules() else { return false }
         let renderer = PageRenderer(output: output, rules: rules)
         renderer.view.loadFileURL(page, allowingReadAccessTo: root)
         for _ in 0..<100 where renderer.view.isLoading { try? await Task.sleep(for: .milliseconds(50)) }

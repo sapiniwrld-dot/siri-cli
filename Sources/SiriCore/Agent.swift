@@ -148,6 +148,21 @@ public actor Agent {
         return (findings, complete)
     }
 
+    /// One request in a session of its own, without tools or the chat so far.
+    func writeAlone(_ message: String, instructions: String, limit: Int) async throws -> String {
+        let writer = LanguageModelSession(model: model, instructions: instructions)
+        return try await writer.respond(to: message, options: GenerationOptions(maximumResponseTokens: limit)).content
+    }
+
+    /// One answer in a fixed form, in a session of its own.
+    func writePlan<Plan: Generable>(_ kind: Plan.Type, _ message: String, _ instructions: String) async throws -> Plan {
+        let planner = LanguageModelSession(model: model, instructions: instructions)
+        return try await planner.respond(to: message, generating: kind, options: GenerationOptions(maximumResponseTokens: 900)).content
+    }
+
+    /// Adds work done outside the chat, so that later messages can refer to it.
+    public func record(_ prompt: String, reply: String) { restart(with: closing(session.transcript, prompt, reply)) }
+
     /// Explains finished work and suggests a next step. Uses no tools, so it can
     /// not change anything, and its own session, so it does not fill the chat.
     public func talk(about request: String, change: String, news: [String], onText: @Sendable (String) -> Void) async throws {

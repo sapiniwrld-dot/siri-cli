@@ -9,6 +9,7 @@ public actor Toolbox {
     /// that reads many files still fits in the model's memory.
     static let maxRequestOutput = 10_000
     static let planOnly = "Error: Plan mode is on, so nothing can be changed or run. Reply with a short plan instead."
+    public static var refused: String { refusal }
     static let refusal = "The user refused this. Do not try again. Ask what they want instead."
 
     var workspace: Workspace
@@ -515,6 +516,39 @@ public actor Toolbox {
             guard before == nil || old != content else { throw ToolError("\(name) already has this content.") }
             return try save(content, to: url, path: path, before: before, title: "\(before == nil ? "create" : "replace") \(name)", preview: diff(from: old, to: content), replaced: old, replacement: content)
         }
+    }
+
+    /// Saves a page the app built, with the same approval, limits and undo as any
+    /// other change. `before` is the text it was made from, nil for a new file.
+    public func putPage(_ path: String, content: String, before: String?) -> String {
+        attempt {
+            let url = try workspace.resolve(path), name = workspace.relative(url)
+            var info = stat()
+            let old = lstat(url.path, &info) == 0 ? try workspace.data(at: url) : nil
+            guard old == before.map({ Data($0.utf8) }) else { throw ToolError("\(name) has changed meanwhile.") }
+            // Only the user's "no" may stop it; the page itself was tried out already.
+            mayRemove = true
+            return try save(content, to: url, path: path, before: old, title: "\(old == nil ? "create" : "change") \(name)", preview: diff(from: before ?? "", to: content), replaced: before ?? "", replacement: content)
+        }
+    }
+
+    /// The present text of a page, for a change to it.
+    public func page(_ path: String) -> String? {
+        guard let url = try? workspace.resolve(path), let data = try? workspace.data(at: url) else { return nil }
+        return try? workspace.text(data, name: path)
+    }
+
+    /// Where a page is, for the user to open it.
+    public func pageFile(_ path: String) -> URL? {
+        (try? workspace.resolve(path)).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+
+    /// The name, or the name with a number when it is taken.
+    public func freeFolder(_ name: String) -> String {
+        ([name] + (2...99).map { "\(name)-\($0)" }).first { name in
+            var info = stat()
+            return (try? workspace.resolve(name)).map { lstat($0.path, &info) != 0 } ?? false
+        } ?? name + "-" + UUID().uuidString.prefix(8)
     }
 
     private func pythonFiles() -> [(path: String, text: String)] {

@@ -6,12 +6,48 @@
 >
 > The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. Reached: the same change in 10 files, and most other big requests ("big" and "wide" in `siri-eval`). Weakest now: fixing failing tests ("test loop", about 3 of 5), `/review`, and general questions answered with "not found in the project".
 >
-> Then go on in order:
+> **Start here: finish and verify "idea to app".** Read the section "Idea to app" below first. Then go on in order:
 > 1. Do the numbered list at the end of step 0. Judge each change with `siri-eval`, before and after: build with `swift build -c release`, then `SIRI_EVAL_TRACE=1 SIRI_EVAL_ONLY=<part> caffeinate -i .build/release/siri-eval`. A whole run takes about 7 minutes. Read the trace and find the cause before changing code. Change one thing at a time.
 > 2. Install each finished step with `cp .build/release/siri ~/.local/bin/.siri.new && mv -f ~/.local/bin/.siri.new ~/.local/bin/siri`.
 > 3. Speed: use the traces to find parts that take long without a change.
 >
 > Rules: tests first for tools, path checks and approvals. Never weaken the safety rules in `docs/design.md`; a "no" from the user always stops the work. Retries need a limit. Run one `siri-eval` at a time and build nothing while it runs. Do not trust the model when it says it is done; the app must check. Report real scores, including bad ones. The repository is public: check for private data, then commit, push to `origin/main` and update this file after each step. Use short answers and simple words.
+
+## Idea to app (2027-01-01, in progress, not installed)
+
+**Why.** The user typed "can we develop a serverless job tracker dashboard", "make it apple coded", "go ahead and write it for me it is just a severless job tracker that opens the website" and "let's go ahead and run it now". The installed version (`9ce3f59`) read `README.md` up to 28 times, built nothing, and said "The requested file has been rewritten" although no file had changed.
+
+**What the user wants, in their words:** "the user is just putting ideas and the agent follows and makes the process as easy as possible for the user", and "when the command is written the user should be taken to their default browser and should be able to open their applications".
+
+**How it works now**
+- `Build.swift`: `buildIdea` recognizes an idea, `changesBuild` a wish for the last built app, `opensBuild` "run it now", `claimsChange` a claim to have changed a file. `Agent.buildPage` is the entry point for the chat and the evaluation.
+- `AppPlan.swift`: for apps that keep a list, and for calculators, the model only fills in a plan (fields, choices, formulas, colors). The app's code is ready-made. Formulas are checked by `isArithmetic` before they become code. The plan is saved in the page, so a later wish changes the plan and the user's entries stay.
+- Websites and everything else (games, timers) are written by the model (`writePage`), tried out and repaired, at most three drafts.
+- `PageCheck.swift`: `siri --check-page app|site FILE`, a separate process without internet, fills in the fields and presses every button. It reports errors with the line, dead buttons, placeholders, `NaN`, and apps with nothing to use.
+- `Toolbox.putPage` saves with the normal approval, path checks and undo. `build()` in `siri/main.swift` connects it all and opens the saved page in the default browser. When a reply claims a change and no file changed, the chat now says so.
+
+**Measured** with `SIRI_EVAL_ONLY=build` (six ideas, each with one follow-up; `SIRI_EVAL_PAGES=<folder>` keeps the pages). Look at the pages too, not only at the score.
+
+| Version | Pages that work |
+|---|---|
+| Model writes whole files | stopped after 5 pages in 10 minutes; 2 of those 5 had no errors |
+| App supplies frame and style | 8 of 12, but most were empty shells that a weak check let through |
+| Stricter check, separate app and website instructions | 2 of 12 (only the website) |
+| Ready-made code with a plan | stopped early by the user: of the first 6, 4 passed |
+
+**Latest review and checks (2027-01-01).** 208 tests pass and the release build succeeds. A full build evaluation scored 8/12: both job tracker, bakery, to-do, and expense tracker cases passed; both calculator and game cases failed. The calculator Reset check was then fixed for `step=any`: a working Reset passed and a deliberately broken Reset was detected in direct WebKit checks. In a second evaluation the initial job tracker, its follow-up, the calculator and both bakery cases passed; the calculator follow-up was unchanged and failed. The game stalled for over two minutes, so the run was stopped and the remaining cases were not measured. The tracker now refuses field removals or renames that would hide saved values. Browser-open failures and limited checks are reported honestly. The real terminal chat flow, approvals and opening the default browser still need an end-to-end test; this is not installed.
+
+**Known problems**
+1. The calculator Reset checker now changes number fields before retrying. Direct working and broken examples were checked; repeat the full evaluation to measure it further.
+2. "add a button that clears everything" leaves a calculator's plan unchanged. It has Reset already; the answer should say so.
+3. Games, timers and quizzes failed in every strict run. They need ready-made code too, or an honest "I can not build this yet".
+4. The to-do list, expense tracker and game were not measured with the last version. The pages of the last version were not looked at.
+5. `build()` in the real chat was never run: approval, opening the browser, "run it now", and the note about false claims are not tried. Only the parts below it have tests.
+6. `built` is forgotten when siri restarts, so "open it" and "make it blue" work only in the same chat.
+7. The cause of the repeated reading of `README.md` is not found; ideas now avoid that path, other requests do not.
+8. `docs/design.md` and `README.md` do not mention any of this yet. Opening the browser without a question is what the user asked for; write it down there.
+
+All 208 unit tests pass and the release build works.
 
 ## Done on 2026-12-30
 
