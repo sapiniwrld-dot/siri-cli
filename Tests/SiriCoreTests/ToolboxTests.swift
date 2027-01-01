@@ -229,10 +229,10 @@ func secretFilesAreBlocked(path: String) async throws {
 @Test func toolCallsAreLimitedPerRequest() async throws {
     let box = try Sandbox(), tools = try box.toolbox()
     try box.put("a.py", "x")
-    for _ in 0..<Toolbox.maxCalls { #expect(await tools.readFile("a.py", startLine: nil) == "x") }
+    for _ in 0..<Toolbox.maxCalls { #expect(await tools.listFiles(nil) == "a.py") }
     #expect(await tools.readFile("a.py", startLine: nil).contains("tool limit"))
     await tools.beginRequest()
-    #expect(await tools.readFile("a.py", startLine: nil) == "x")
+    #expect(await tools.listFiles(nil) == "a.py")
 }
 
 @Test func editThatWouldDuplicateCodeIsTrimmed() async throws {
@@ -301,11 +301,11 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
 
 @Test func oneRequestCannotReturnTooMuchText() async throws {
     let box = try Sandbox(), tools = try box.toolbox()
-    try box.put("big.txt", String(repeating: "some words here\n", count: 2_000))
+    for name in ["big.txt"] + (0..<6).map({ "big\($0).txt" }) { try box.put(name, String(repeating: "some words here\n", count: 2_000)) }
     await tools.beginRequest()
     var total = 0
-    for _ in 0..<6 {
-        let text = await tools.readFile("big.txt", startLine: nil)
+    for n in 0..<6 {
+        let text = await tools.readFile("big\(n).txt", startLine: nil)
         #expect(text.contains("Use startLine"))
         total += text.count
     }
@@ -796,4 +796,25 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(await tools.editFile("a.py", oldText: "return 2", newText: "return 3") == "Edited.")
     #expect(await tools.editFile("a.py", oldText: "def a():\n    return 1", newText: "x = 1").contains("delete a"))
     #expect(ui.asked.withLock { $0.count } == 1)
+}
+
+@Test func repeatedLooksAreAnsweredTwiceAtMost() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("a.py", "x = 1\ny = 2\n")
+    await tools.beginRequest("Fix a.py")
+    #expect(await tools.readFile("a.py", startLine: nil) == "x = 1\ny = 2")
+    #expect(await tools.readFile("a.py", startLine: 2).hasPrefix("x = 1")) // the same page
+    #expect(await tools.readFile("a.py", startLine: 1).contains("already read"))
+    for _ in 1...2 { #expect(await tools.search("x =").contains("a.py:1")) }
+    #expect(await tools.search("x =").contains("already searched"))
+    #expect(await tools.search("y =").contains("a.py:2"))
+    // After a change it may look again, and it may still edit.
+    #expect(await tools.editFile("a.py", oldText: "x = 1", newText: "x = 3") == "Edited.")
+    #expect(await tools.readFile("a.py", startLine: nil).hasPrefix("x = 3"))
+    #expect(await tools.search("x =").contains("x = 3"))
+    // So may a change from outside, and a new request.
+    try box.put("a.py", "x = 4\n")
+    #expect(await tools.readFile("a.py", startLine: nil) == "x = 4")
+    await tools.beginRequest("Explain a.py")
+    #expect(await tools.readFile("a.py", startLine: nil) == "x = 4")
 }

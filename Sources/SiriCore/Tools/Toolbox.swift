@@ -56,6 +56,8 @@ public actor Toolbox {
     private var mentioned: Set<String> = []
     /// Whether the request is a rename and nothing else.
     private var onlyRename = false
+    /// What the model has looked at since the last change, to notice going in circles.
+    private var looked: [String: Int] = [:]
     /// Files that are longer than what the model saw of them.
     private var partly: Set<URL> = []
     private var outOfCalls = false
@@ -232,13 +234,19 @@ public actor Toolbox {
         seen = [:] // The next session has not read any file.
     }
 
+    /// False from the third time on that the model looks at the same thing.
+    private func isNew(_ key: String) -> Bool {
+        looked[key, default: 0] += 1
+        return looked[key]! <= 2
+    }
+
     /// While one file has the model's attention, the others wait.
     private func requireTurn(_ name: String) throws {
         if let focus, name != focus, named.contains(name) { throw ToolError("Leave \(name) alone; the app takes care of it. Work only on \(focus).") }
     }
 
     /// A new round of tool calls within the same request.
-    public func allowMoreCalls() { calls = 0; returned = 0; failures = [:]; outOfCalls = false }
+    public func allowMoreCalls() { looked = [:]; calls = 0; returned = 0; failures = [:]; outOfCalls = false }
 
     /// Runs the project's tests. Nil when the user said no.
     public func runTests() -> (passed: Bool, output: String)? {
@@ -341,6 +349,9 @@ public actor Toolbox {
                 return trim(parts + "\n[These are the parts of \(name) the request names. Use startLine for others.]", to: room)
             }
             let last = first + taken.count - 1
+            guard isNew("\(name):\(first):\(data.hashValue)") else {
+                return "You already read \(first == 1 && last == lines.count ? name : "these lines of \(name)") and nothing has changed since; the text is above. Use it: make the change with edit_file, or answer."
+            }
             if first == 1, last == lines.count { partly.remove(url) } else { partly.insert(url) }
             let body = trim(taken.joined(separator: "\n"), to: room)
             if first == 1, last == lines.count { return body }
@@ -352,6 +363,7 @@ public actor Toolbox {
     func search(_ query: String) -> String {
         attempt {
             guard !query.isEmpty else { throw ToolError("Search text is empty.") }
+            guard isNew("search:\(query)") else { return "You already searched for this and nothing has changed since; the result is above. Use it: make the change with edit_file, or answer." }
             ui.note("Searching for \(query)")
             var matches: [String] = []
             let (files, complete) = try workspace.files(under: workspace.resolve("."))
@@ -523,6 +535,7 @@ public actor Toolbox {
         if !changed.contains(name), modes.current == .auto, before != nil, !Git(root: workspace.root).isClean(name) { mixed.insert(name) }
         try workspace.write(data, to: url, replacing: before)
         failures = [:]
+        looked = [:]
         (rejected[url], warned[url], repeated[url]) = (nil, nil, nil)
         seen[url] = data
         changed.insert(name)
