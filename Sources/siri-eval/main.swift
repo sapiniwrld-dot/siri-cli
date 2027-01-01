@@ -208,6 +208,8 @@ for task in tasks {
     opened.withLock { $0 = [] }
     await toolbox.beginRequest(task.prompt, mayRemove: asksToRemove(task.prompt))
     let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+    // SIRI_EVAL_GUIDE=<folder with an AGENTS.md> shows whether project rules harm coding.
+    if let path = ProcessInfo.processInfo.environment["SIRI_EVAL_GUIDE"] { await agent.remember([], guide: projectGuide(in: try Workspace(root: path))) }
     let reply = Mutex("")
     var ok = true
     let begun = Date.now
@@ -424,6 +426,68 @@ if only.map({ "wide".contains($0) || $0.hasPrefix("wide") }) ?? true {
         print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(result.ok ? "pass" : "FAIL")  wide: \(task.name), \(parts.withLock { $0 }) parts\(error.map { ", error: \("\($0)".prefix(100))" } ?? "")\(result.ok ? "" : " <- " + (result.output.split(separator: "\n").last.map(String.init) ?? ""))")
     }
     print("wide \(right)/\(ran)")
+}
+// Rules from a project's AGENTS.md, each tried with and without the file.
+if only.map({ "guide".contains($0) }) ?? true {
+    let guides: [(rules: String, files: [String: String], prompt: String, check: String)] = [
+        ("# Rules\n\n- Every function needs a docstring.\n- Run tests with pytest.", ["shop.py": "def price(x):\n    \"\"\"Price with tax.\"\"\"\n    return x * 1.2\n"], "Add a function discount(x) to shop.py that returns x * 0.9.", "import shop; assert abs(shop.discount(10) - 9) < 1e-9 and shop.price(10) == 12 and shop.discount.__doc__"),
+        ("This project is a small tool.\n\n- Names of new functions always start with app_.\n- No third-party packages.", ["tool.py": "def app_start():\n    return 1\n"], "Add a function to tool.py that returns the sum of a list.", "import tool; f = [n for n in dir(tool) if callable(getattr(tool, n)) and n != 'app_start' and not n.startswith('__')]; assert len(f) == 1 and f[0].startswith('app_') and getattr(tool, f[0])([1, 2]) == 3 and tool.app_start() == 1"),
+        ("- Write type hints for every parameter and return value.", ["geo.py": "def area(w: int, h: int) -> int:\n    return w * h\n"], "Add a function perimeter(w, h) to geo.py.", "import geo; assert geo.perimeter(2, 3) == 10 and geo.area(2, 3) == 6 and {'w', 'h', 'return'} <= set(geo.perimeter.__annotations__)"),
+    ]
+    var followed = [true: 0, false: 0]
+    for (number, task) in guides.enumerated() {
+        for with in [true, false] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (name, text) in task.files { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+            if with { try Data(task.rules.utf8).write(to: folder.appendingPathComponent("AGENTS.md")) }
+            let workspace = try Workspace(root: folder.path), guide = projectGuide(in: workspace)
+            let toolbox = Toolbox(workspace: workspace, ui: AutoApprover(live: trace), launch: noteOpening)
+            let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+            await agent.remember([], guide: guide)
+            await toolbox.beginRequest(task.prompt)
+            try? await agent.send(task.prompt, resume: { await toolbox.resume(interrupted: $0) }) { _ in }
+            if trace { print(lastTurn(of: await agent.transcript)) }
+            let result = try python(task.check, in: folder)
+            if result.ok { followed[with]! += 1 }
+            print("\(result.ok ? "pass" : "FAIL")  guide: rule \(number + 1), \(with ? "with" : "without") AGENTS.md")
+        }
+    }
+    print("guide \(followed[true]!)/\(guides.count) with, \(followed[false]!)/\(guides.count) without")
+}
+// A review must name the real bug and stay quiet about good code.
+if only.map({ "review".contains($0) }) ?? true {
+    let reviews: [(change: String, expects: String?)] = [
+        (" def average(values):\n-    return sum(values) / len(values) if values else 0\n+    return sum(values) / len(values)", "(?i)empty|zero|division"),
+        (" def last(items):\n-    return items[-1]\n+    return items[len(items)]", "(?i)index|range|bound|out of"),
+        (" def is_adult(age):\n-    return age >= 18\n+    return age > 18", "(?i)18|equal|>="),
+        ("+def total(prices):\n+    result = 0\n+    for price in prices:\n+        result = price\n+    return result", "(?i)last|overwrit|sum|accumul|add"),
+        ("-def full_name(user):\n-    return user['first'] + ' ' + user['last']\n+def full_name(user):\n+    return user['first'] + user['last']", "(?i)space|separat|together|JohnDoe|between"),
+        ("+def countdown(n):\n+    while n > 0:\n+        print(n)", "(?i)forever|infinite|never|loop|decreas"),
+        (" def area(w, h):\n-    return w + h\n+    return w * h", nil),
+        ("+def is_even(n):\n+    return n % 2 == 0", nil),
+        (" def greet(name):\n-    return 'Hi ' + name\n+    return f'Hello {name}'", nil),
+        (" def average(values):\n-    return sum(values) / len(values)\n+    return sum(values) / len(values) if values else 0", nil),
+        ("+def largest(items):\n+    return max(items) if items else None", nil),
+        // Added after the wording was settled, to check it on unseen changes.
+        (" def first_word(text):\n-    return text.split()[0] if text.split() else ''\n+    return text.split()[0]", "(?i)empty|index|range|error"),
+        (" def discount(price, percent):\n-    return price - price * percent / 100\n+    return price - percent / 100", "(?i)percent|price|wanted"),
+        ("+def count_vowels(word):\n+    return sum(1 for c in word if c in 'aeio')", "(?i)u\\b|vowel|wanted"),
+        (" def clamp(x, low, high):\n-    return x\n+    return max(low, min(x, high))", nil),
+        ("+def reverse(text):\n+    return text[::-1]", nil),
+        (" def initials(name):\n-    return name[0]\n+    return ''.join(part[0] for part in name.split())", nil),
+    ]
+    var found = 0, quiet = 0
+    let agent = Agent(model: model, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+    for (number, item) in reviews.enumerated() {
+        let result = try await agent.review("code.py", change: item.change)
+        let clean = result.findings.isEmpty && result.complete, text = clean ? "nothing" : result.findings.joined(separator: " ")
+        let right = if let expects = item.expects { try !clean && text.contains(Regex(expects)) } else { clean }
+        if right { if item.expects == nil { quiet += 1 } else { found += 1 } }
+        print("\(right ? "pass" : "FAIL")  review \(number + 1)\(item.expects == nil ? " (no bug)" : "") <- \(text.replacing("\n", with: " ").prefix(260))")
+    }
+    print("review: \(found)/\(reviews.filter { $0.expects != nil }.count) bugs found, \(quiet)/\(reviews.filter { $0.expects == nil }.count) good changes left alone")
 }
 // Answers must be short and direct, and still correct. Each is asked twice.
 if only.map({ "direct".contains($0) }) ?? true {

@@ -21,6 +21,7 @@ public actor Agent {
     private let countTokens: TokenCounter
     private var session: LanguageModelSession
     private var memories: [String] = []
+    private var guide: String?
 
     public init(model: any LanguageModel, tools: [any Tool] = [], instructions: String, contextSize: Int, countTokens: @escaping TokenCounter) {
         self.model = model
@@ -39,8 +40,10 @@ public actor Agent {
     public func resume(_ saved: Transcript) { restart(with: saved) }
 
     /// Sets what the assistant knows about the user, now and in later chats.
-    public func remember(_ memories: [String]) {
+    /// `guide` is what the project says about itself; see ProjectGuide.swift.
+    public func remember(_ memories: [String], guide: String? = nil) {
         self.memories = memories
+        self.guide = guide
         restart(with: session.transcript)
     }
 
@@ -123,6 +126,28 @@ public actor Agent {
         try Task.checkCancellation()
     }
 
+    /// Looks for bugs in one file's changes, one changed spot at a time. It has no
+    /// tools, so it can not change anything, and its own sessions, so a big review
+    /// does not fill the chat. `complete` is false when a part was not read.
+    public func review(_ file: String, change: String) async throws -> (findings: [String], complete: Bool) {
+        let spots = changedSpots(in: change)
+        var findings: [String] = [], complete = spots.count <= maxSpots
+        for spot in spots.prefix(maxSpots) {
+            try Task.checkCancellation()
+            if spot.count > maxReview { complete = false }
+            let reviewer = LanguageModelSession(model: model, instructions: reviewInstructions)
+            let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 700)
+            do {
+                let review = try await reviewer.respond(to: "File: \(file)\n\nThe change:\n\(trim(spot, to: maxReview))", generating: Review.self, options: options).content
+                if let finding = review.finding { findings.append(finding) }
+            } catch {
+                try Task.checkCancellation()
+                complete = false
+            }
+        }
+        return (findings, complete)
+    }
+
     /// Explains finished work and suggests a next step. Uses no tools, so it can
     /// not change anything, and its own session, so it does not fill the chat.
     public func talk(about request: String, change: String, news: [String], onText: @Sendable (String) -> Void) async throws {
@@ -166,7 +191,7 @@ public actor Agent {
         let fresh = LanguageModelSession(model: model, tools: tools, instructions: instructions)
         // Notes always come first and are never repeated or summarized.
         let past = turns(in: history).filter { !isMemoryTurn($0) }.flatMap { $0 }
-        let entries = Array(fresh.transcript) + memoryTurn(memories) + past
+        let entries = Array(fresh.transcript) + memoryTurn(memories, guide: guide) + past
         session = LanguageModelSession(model: model, tools: tools, transcript: Transcript(entries: entries))
     }
 }

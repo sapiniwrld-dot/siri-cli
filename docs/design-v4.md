@@ -15,8 +15,8 @@ The app controls the order, not the model. The model holds 8,192 tokens and lose
 | Order | Feature | Adapted from |
 |---|---|---|
 | removed | `/plan <request>` and `/go`: an editable plan, nothing changes before approval, one step at a time | Claude Code plan mode, Antigravity implementation plan and its Proceed button |
-| 2 | Read the project's `AGENTS.md`, within a small budget | Codex; the other two read it as well |
-| 3 | `/review`: look for bugs in uncommitted changes, change nothing | Codex |
+| done | Read the project's `AGENTS.md`, within a small budget | Codex; the other two read it as well |
+| done | `/review`: look for bugs in uncommitted changes, change nothing | Codex |
 | 4 | Closing walkthrough: files changed, test result, page picture | Antigravity walkthrough |
 | 5 | Saved workflows: the user's own `/name` commands from Markdown files | Skills and commands in all three |
 | 6 | Hooks: a command of the user's choice after an edit, such as a formatter | All three |

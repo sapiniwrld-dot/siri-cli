@@ -4,7 +4,7 @@
 
 > Continue the siri-cli project in `~/Projects/siri-cli`. That is the working copy; `~/IdeaProjects/siri-cli` is a clone for the editor, so only pull there. Read `AGENTS.md`, this file and `docs/design.md`. Run `git status`, `git log --oneline -5` and `swift test` to see the real state, and never discard, stash or reset uncommitted work.
 >
-> The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. Reached: the same change in 10 files, and most other big requests ("big" and "wide" in `siri-eval`). Weakest now: fixing failing tests ("test loop", about half).
+> The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. Reached: the same change in 10 files, and most other big requests ("big" and "wide" in `siri-eval`). Weakest now: fixing failing tests ("test loop", about 3 of 5), `/review`, and general questions answered with "not found in the project".
 >
 > Then go on in order:
 > 1. Do the numbered list at the end of step 0. Judge each change with `siri-eval`, before and after: build with `swift build -c release`, then `SIRI_EVAL_TRACE=1 SIRI_EVAL_ONLY=<part> caffeinate -i .build/release/siri-eval`. A whole run takes about 7 minutes. Read the trace and find the cause before changing code. Change one thing at a time.
@@ -33,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next.** All 143 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next, from item 6.** All 151 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -72,7 +72,10 @@ Version 3 so far:
    2. Done 2026-12-31: C measured.
    3. Done 2026-12-31: installed to `~/.local/bin/siri`; approving and rejecting a change through `--acp` works with the installed copy.
    4. Done 2026-12-31: edits that used to fail. No overall gain: in alternating runs "several" gave 21 of 30 against 22 of 30 before, and the test loop 8 of 15 against 9 of 15. Kept because the rename across two files went from 0 to 2 of 4, and because a deleted function no longer goes unnoticed. An empty `oldText` adds to the end of the file; refused, the model replaced the whole file. `lostDefinitions` also notices a lost function when a new one starts with the same line. An edit sent twice is reported as done. When the model looks for a renamed name in a file that only uses it, the error holds the exact edit as one block. Tried and dropped: listing every line that shares a name with the wrong `oldText` (7 of 15). Still open: files that use the old name but that the model never tries to edit.
-   5. `AGENTS.md` support and `/review`, see `docs/design-v4.md`. It also lists ideas from Agent S.
+   5. Done 2026-12-31: `AGENTS.md` and `/review` (`ProjectGuide.swift`, `Agent.review`).
+      - Only short list items about code are passed on. With the whole file, the model took "read docs/HANDOFF.md first" as its task: coding 10 of 16 against 15 of 16 without. Now 20 of 24 with and without, and the rules are followed in 8 of 9 tries against 3 of 9 (`SIRI_EVAL_ONLY=guide`; `SIRI_EVAL_GUIDE=<folder>` adds rules to the coding tasks).
+      - `/review` fills in a form with three worked examples per changed spot. Asked for a list of bugs, the model found some in every change (0 of 3 good changes left alone). Now 8 of 8 good changes are left alone, but only 4 of 9 bugs are found, and 0 of the 3 that were added after the wording was settled. It is weak; the app says so. Idea: run the examples in the sandbox instead of letting the model guess the result.
+      - The third identical look at a file or search is answered with a notice. Test loop 9 of 15 against 5 of 15 in alternating runs, coding equal. `docs/design-v4.md` also lists ideas from Agent S.
    6. Encryption, asked for by the user on 2026-12-31. Today chats and memories are plain text that only the user can read, and they hold file text the model read. Encrypt them with AES-GCM from CryptoKit, which also shows when a file was changed, and keep the key in the Keychain. Decide before building: what happens to old plain files, what happens when the key is gone (say so, never delete), and whether the Keychain asks again after each unsigned build. It does not protect against a program that already runs as the user.
    7. SQL and data, asked for by the user on 2026-12-31. Proposal: one `query_data` tool that runs SQL on `.sqlite`, CSV and JSON files inside the project with the SQLite that comes with macOS. Reading only at first: open read-only, refuse `ATTACH` and loading extensions, same path checks as the file tools, limits on time, rows and characters. Changing a database needs approval each time and a way to undo. The database does the arithmetic, not the model. Write the tests first and add data cases to `siri-eval`; check that one more tool does not make the others worse. Online databases need passwords and internet access, so ask the user first.
    8. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.

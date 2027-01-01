@@ -9,6 +9,7 @@ let help = """
 /resume    continue the last saved chat in this folder
 /show      open the last picture full size
 /voice     read replies aloud, or stop
+/review    look for bugs in the uncommitted changes
 /commit    save this chat's last changes to git
 /push      send commits to the remote, after asking
 /plugins   list plugins
@@ -71,9 +72,10 @@ if arguments.first == "--acp", arguments.count == 1 {
     let server = ACPServer(write: { FileHandle.standardOutput.write($0 + Data("\n".utf8)) }) { folder, ui in
         let workspace = try Workspace(root: folder), root = workspace.root, modes = ModeSwitch(root: root)
         let memories = (try? MemoryStore(folder: root))?.forChat ?? []
+        let guide = projectGuide(in: workspace)
         let toolbox = Toolbox(workspace: workspace, ui: ui, modes: modes)
         let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
-        let ready = Task { await agent.remember(memories) }
+        let ready = Task { await agent.remember(memories, guide: guide) }
         return ACPServer.Chat(root: root, modes: modes) { prompt, onText in
             await ready.value
             await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
@@ -155,6 +157,7 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
 }
 
 if !arguments.isEmpty {
+    await agent.remember([], guide: projectGuide(in: workspace))
     exit(await reply(to: arguments.joined(separator: " ")) ? 0 : 1)
 }
 
@@ -166,7 +169,7 @@ let store = SessionStore()
 var sessionID = SessionStore.newID()
 var memory: MemoryStore?
 
-@MainActor func recallMemories() async { await agent.remember(memory?.forChat ?? []) }
+@MainActor func recallMemories() async { await agent.remember(memory?.forChat ?? [], guide: projectGuide(in: workspace)) }
 
 @MainActor func learn(from message: String) async {
     guard chatView, memory != nil else { return }
@@ -284,6 +287,30 @@ var turnChange = ""
     let (ok, text) = git.commit(unsaved.sorted(), message: commitMessage(for: unsavedRequest))
     say(ok ? "✓ Committed \(text)" : "Not committed: \(text)", ok ? .green : .yellow)
     if ok { tell("the app committed the change"); unsaved = []; unsavedMixed = [] }
+}
+
+/// Looks at every uncommitted change, one file at a time. Changes nothing.
+@MainActor func review() async {
+    guard let changes = git.changesToReview(in: workspace) else { say("This folder is not a git repository. Run git init first.", .yellow); return }
+    guard !changes.isEmpty else { say("No uncommitted changes to review.", .dim); return }
+    var findings: [String] = []
+    for (number, change) in changes.enumerated() {
+        if chatView { screen.setActivity("Reviewing \(change.file) (\(number + 1) of \(changes.count))") }
+        let result = Mutex<(findings: [String], complete: Bool)>(([], false))
+        let finished = await interrupts.run {
+            guard let found = try? await agent.review(change.file, change: change.change) else { return false }
+            result.withLock { $0 = found }
+            return true
+        }
+        guard finished else { say("Stopped.", .yellow); return }
+        let (found, complete) = result.withLock { $0 }
+        say(change.file, .bold)
+        say(found.isEmpty ? "Nothing noticed." : found.joined(separator: "\n"))
+        if !complete { say("Part of this change could not be read.", .yellow) }
+        findings += found.map { "\(change.file): \($0.prefix(300))" }
+    }
+    say("Reviewed \(changes.count) file\(changes.count == 1 ? "" : "s"). The model misses bugs and can be wrong, so check each point.", .dim)
+    if !findings.isEmpty { tell("a review of the uncommitted changes said: " + findings.prefix(3).joined(separator: " ")) }
 }
 
 @MainActor func push(asked: Bool) async {
@@ -455,6 +482,7 @@ var awaitsLook = false
     case "/plugins":
         say(plugins.all.map { "\($0.name)\($0.builtIn ? "" : " (added)"): \($0.description)" }.joined(separator: "\n"))
     case _ where prompt.hasPrefix("/plugin "): await handlePlugin(prompt.dropFirst(8).trimmingCharacters(in: .whitespaces))
+    case "/review": await review()
     case "/commit": await commit()
     case "/push": await push(asked: true)
     case "/show":
@@ -483,8 +511,8 @@ if chatView {
     screen.start(subtitle: subtitle)
     do {
         memory = try MemoryStore(folder: workspace.root)
-        await recallMemories()
     } catch { say("\(error)", .yellow) }
+    await recallMemories()
     await showUsage()
     if settings.choseLook != true { askForLook() }
     for await message in messages {

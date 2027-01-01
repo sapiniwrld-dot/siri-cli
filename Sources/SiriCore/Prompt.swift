@@ -25,6 +25,49 @@ Then end with one short question that offers a useful next step you could do in 
 Only say what the change shows. Do not show code and do not greet.
 """
 
+/// How much of one changed spot a review reads, in characters, and how many spots per file.
+let maxReview = 6_000, maxSpots = 10
+
+let reviewInstructions = """
+You check code changes for real bugs. Lines with - were removed, lines with + were added. Most changes are correct.
+Work out by hand what the new code returns for the input most likely to break it, and compare that with what it should return.
+"""
+
+/// Filled in from top to bottom, so the model works out examples before it
+/// judges. Asked for a list of bugs, it found some in every change.
+@Generable
+struct Review {
+    @Generable struct Example {
+        @Guide(description: "A concrete input")
+        var input: String
+        @Guide(description: "What the new code does with it, step by step, in a few words")
+        var steps: String
+        @Guide(description: "What the new code returns, or the error it raises")
+        var actual: String
+        @Guide(description: "What a user would want it to return, judged by its name and the old code")
+        var wanted: String
+        @Guide(description: "Whether actual and wanted are the same")
+        var same: Bool
+    }
+    @Guide(description: "What the function is meant to do, in a few words")
+    var purpose: String
+    @Guide(description: "A normal input with several different values")
+    var normal: Example
+    @Guide(description: "An empty input or zero")
+    var empty: Example
+    @Guide(description: "An input exactly at a limit in the code, or the last position")
+    var limit: Example
+    @Guide(description: "If an example is not the same: one short sentence that says what goes wrong. Otherwise: none")
+    var problem: String
+
+    /// Nil when every example comes out as wanted.
+    var finding: String? {
+        guard let bad = [normal, empty, limit].first(where: { !$0.same && $0.actual != $0.wanted }) else { return nil }
+        let example = "For \(bad.input.isEmpty ? "an empty input" : bad.input): wanted \(bad.wanted), gets \(bad.actual)"
+        return ["", "none", "none."].contains(problem.lowercased()) ? "- " + example : "- \(problem)\n  \(example)"
+    }
+}
+
 /// What `talkInstructions` works from. Failing tests are mentioned only when
 /// there are any: as a general rule, the model announced them every time.
 func talkFacts(request: String, change: String, news: [String]) -> String {

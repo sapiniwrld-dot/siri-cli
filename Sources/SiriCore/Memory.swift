@@ -178,9 +178,10 @@ public func findLesson(in message: String, known: [Memory], model: any LanguageM
 private let memoryHeading = "Notes from our earlier chats. Follow my preferences when they apply:"
 
 /// Memories as an ordinary exchange, like `summaryTurn`.
-func memoryTurn(_ memories: [String]) -> [Entry] {
-    guard !memories.isEmpty else { return [] }
-    let text = memoryHeading + "\n" + memories.map { "- " + $0 }.joined(separator: "\n")
+func memoryTurn(_ memories: [String], guide: String? = nil) -> [Entry] {
+    guard !memories.isEmpty || guide != nil else { return [] }
+    // The user's own notes come last, so they win over the project's.
+    let text = memoryHeading + "\n" + ([guide].compactMap { $0 } + memories.map { "- " + $0 }).joined(separator: "\n")
     return [
         .prompt(.init(segments: [.text(.init(content: text))])),
         .response(.init(assetIDs: [], segments: [.text(.init(content: "Understood. I will keep these in mind."))])),
