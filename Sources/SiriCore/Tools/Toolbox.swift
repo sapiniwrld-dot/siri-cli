@@ -31,6 +31,8 @@ public actor Toolbox {
     private var mayRemove = false
     /// What this request did, for a fresh session that continues it.
     var log: [String] = []
+    /// Whether this request really ran a command or opened an app.
+    public var ran: Bool { log.contains { $0.hasPrefix("Ran ") || $0.hasPrefix("Opened ") } }
     private var reported = 0
     /// Files the request names, and files read or changed for it.
     private var named: [String] = []

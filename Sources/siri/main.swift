@@ -7,7 +7,8 @@ let help = """
 /plan, /manual, /edit, /auto   switch mode (or press Shift-Tab)
 /new       start a new chat
 /resume    continue the last saved chat in this folder
-/show      open the last picture full size
+/show      open the last built app, or the last picture
+/apps      list the apps built so far
 /voice     read replies aloud, or stop
 /review    look for bugs in the uncommitted changes
 /commit    save this chat's last changes to git
@@ -80,7 +81,13 @@ if arguments.first == "--acp", arguments.count == 1 {
         return ACPServer.Chat(root: root, modes: modes) { prompt, onText in
             await ready.value
             await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
-            try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onText: onText)
+            let filter = Mutex(ClaimFilter()), judged = asksForChange(prompt)
+            try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { piece in
+                let text = judged ? filter.withLock { $0.take(piece) } : piece
+                if !text.isEmpty { onText(text) }
+            }
+            let changed = await toolbox.changed, ran = await toolbox.ran, end = filter.withLock { $0.finish(changed: !changed.isEmpty, ran: ran) }
+            onText(end.text + (end.correction.map { "\n" + $0 } ?? ""))
         }
     }
     let input = Thread {
@@ -126,7 +133,7 @@ let plugins = PluginStore()
 let lastReply = Mutex("")
 /// What happened after the last reply: tests, commits, undo.
 let news = Mutex<[String]>([])
-func tell(_ text: String) { news.withLock { $0 = $0.suffix(5) + [text] } }
+@Sendable func tell(_ text: String) { news.withLock { $0 = $0.suffix(5) + [text] } }
 
 func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
     let mode = modes.current
@@ -140,12 +147,22 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
                 message = plugin.added(to: message)
             }
             message = withNews(news.withLock { let all = $0; $0 = []; return all }, message)
-            try await agent.send(message, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) {
-                let piece = $0
+            let filter = Mutex(ClaimFilter()), judged = fixingTests || asksForChange(prompt)
+            let show: @Sendable (String) -> Void = { piece in
+                guard !piece.isEmpty else { return }
                 lastReply.withLock { $0 += piece }
                 if chatView { screen.stream(piece) } else { terminal.write(piece) }
             }
+            try await agent.send(message, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) { piece in
+                show(judged ? filter.withLock { $0.take(piece) } : piece)
+            }
+            let changed = await toolbox.changed, ran = await toolbox.ran || fixingTests, end = filter.withLock { $0.finish(changed: !changed.isEmpty, ran: ran) }
+            show(end.text)
             if chatView { screen.endStream() } else { terminal.line() }
+            if let truth = end.correction {
+                say("\(truth) (The model said otherwise, so I left that out.)", .yellow)
+                tell("the app checked your last reply, which said something else: \(truth)")
+            }
             return true
         } catch {
             await toolbox.settle()
@@ -193,81 +210,92 @@ let git = Git(root: workspace.root)
 var unsaved: Set<String> = [], unsavedMixed: Set<String> = [], unsavedRequest = ""
 let pictureFile = FileManager.default.temporaryDirectory.appendingPathComponent("siri-picture-\(getpid())/page.png")
 
-/// The page built last, for "make it blue".
-var built: (path: String, idea: String)?
+/// The apps built so far, also by earlier chats.
+var shelf = AppShelf(vault: try? vault.get())
+/// The app the last message was about, so that "make it blue" means it.
+var built: BuiltApp?
 
-/// Turns an idea into a page that was tried out, or changes the last one.
-/// False when the message is ordinary work.
+@MainActor func open(_ app: BuiltApp) async {
+    let place = (app.root + "/" + app.path as NSString).abbreviatingWithTildeInPath
+    guard let page = app.file else { say("\(app.title) is no longer at \(place).", .yellow); return }
+    do {
+        let browser = try await openInBrowser(page)
+        say("Opened \(app.title) in \(browser): \(place)", .dim)
+        tell("the app opened \(app.path) in the browser")
+    } catch { say("\(app.title) could not be opened: \(error.localizedDescription) It is at \(place).", .yellow) }
+}
+
+/// Turns an idea into a page that was tried out, changes one that was built, or
+/// opens it. False when the message is ordinary work.
 @MainActor func build(_ prompt: String) async -> Bool {
     guard chatView else { return false }
-    if let built, opensBuild(prompt), let page = await toolbox.pageFile(built.path) {
-        if NSWorkspace.shared.open(page) {
-            say("Opened \(built.path) in your browser.", .dim)
-            tell("the user opened \(built.path)")
-        } else {
-            say("It could not be opened. Open \(built.path) yourself.", .yellow)
-        }
-        return true
-    }
+    let latest = built ?? shelf.latest(in: workspace.root)
+    if let app = shelf.asked(for: prompt, in: workspace.root) { built = app.root == workspace.root ? app : built; await open(app); return true }
+    if let latest, latest == built || latest.file != nil, opensBuild(prompt) { built = latest; await open(latest); return true }
     guard modes.current != .plan else { return false }
     let isWeb = FileManager.default.fileExists(atPath: workspace.root + "/package.json")
-    var before: String?
-    if let built { before = await toolbox.page(built.path) }
-    let change = before != nil && changesBuild(prompt) && (buildIdea(in: prompt) == nil || prompt.contains(/\b(?:it|this|that)\b/.ignoresCase()))
-    let path: String, idea: String
-    if change { (path, idea) = built! } else {
-        guard let found = buildIdea(in: prompt, inWebProject: isWeb) else { return false }
-        before = nil
-        (path, idea) = (await toolbox.freeFolder(found.folder) + "/index.html", found.text)
-    }
-    let current = before
+    let found = buildIdea(in: prompt, inWebProject: isWeb)
+    // Without the app's name, only a message right after it can mean it.
+    let old = built ?? shelf.apps.last { $0.root == workspace.root && $0.file != nil && $0.isMeant(by: prompt) }
+    let current = old == nil ? nil : await toolbox.page(old!.path)
+    let change = old != nil && current != nil && changesBuild(prompt) && (found == nil || prompt.contains(/\b(?:it|this|that)\b/.ignoresCase()))
+    guard change || found != nil else { built = nil; return false }
+    let path = change ? old!.path : await toolbox.freeFolder(found!.folder) + "/index.html"
+    let idea = change ? old!.idea : found!.text, kind = appKind(of: idea)
     lastReply.withLock { $0 = "" }
     await toolbox.beginRequest()
     say(change ? "Changing \(path)" : "Building \(path)", .dim)
-    let saved = Mutex(false)
+    if !change, kind == .other { say("I build lists, trackers and calculators reliably. This is something else, so it may not work out.", .dim) }
+    let saved = Mutex<String?>(nil)
+    /// Ends without a change, and lets the chat remember why.
+    @Sendable func stop(_ text: String) async -> Bool {
+        say(text, .yellow)
+        await agent.record(prompt, reply: text)
+        return false
+    }
     _ = await interrupts.run {
         do {
             // "It does not work" says little; what fails on the page says more.
             var known: [String] = []
             if change, let current, prompt.contains(/\b(?:fix|broken|work|works|working|bug|error|nothing)\b/.ignoresCase()) {
-                screen.setActivity("Checking the page")
+                screen.setActivity("Trying it out")
                 known = await tryOut(current, isApp: !isSite(idea)) ?? []
             }
-            let result = try await agent.buildPage(idea, current: current, change: change ? prompt : nil, known: known) { screen.setActivity($0) }
-            if result.unchanged {
-                let text = "I could not apply that request to this app. Please describe the change another way."
-                screen.line(text, .yellow)
-                await agent.record(prompt, reply: text)
-                return false
+            let result = try await agent.buildPage(idea, current: change ? current : nil, change: change ? prompt : nil, known: known) { screen.setActivity($0) }
+            let notes = result.notes.joined(separator: "\n")
+            if result.unchanged { return await stop(notes.isEmpty ? "I could not do that with this app, so nothing was changed. I can change its details, choices, name and colors." : notes + "\nNothing was changed.") }
+            if let problems = result.problems, !problems.isEmpty {
+                let list = problems.prefix(3).map { "- \($0)" }.joined(separator: "\n")
+                return await stop(change ? "I could not make that change work, so the app is as it was:\n\(list)" : "I could not build a version that works, so nothing was saved. What failed:\n\(list)\nI can build lists, trackers, calculators and simple websites.")
             }
-            let answer = await toolbox.putPage(path, content: result.page, before: current)
-            guard answer == "Created." || answer == "Edited." else {
-                say(answer == Toolbox.refused ? "Nothing was saved. What should be different?" : answer, .yellow)
-                return false
-            }
-            let state = switch result.problems {
-            case nil: "I could not try it out, so please check it."
-            case []?: "The automatic check found no errors. Please try the page yourself, too."
-            case let found?: "These things still do not work:\n" + found.map { "- \($0)" }.joined(separator: "\n") + "\nSay \"fix it\" and I try again."
-            }
-            let text = (change ? "Changed \(path). " : "Built \(path). It is one file and needs no server. ") + state + "\nTell me in your own words what to change."
+            let answer = await toolbox.putPage(path, content: result.page, before: change ? current : nil)
+            guard answer == "Created." || answer == "Edited." else { return await stop(answer == Toolbox.refused ? "Nothing was saved. What should be different?" : answer) }
+            let isTracker = if case .tracker? = savedPlan(in: result.page)?.plan { true } else { false }
+            let state = result.problems == nil ? "I could not try it out, so please check it."
+                : isTracker ? "I tried adding, editing, searching and deleting an entry, and entries are still there after reopening."
+                : kind == .site ? "I checked that it opens without errors. Replace anything in [brackets] with your own facts."
+                : "It opens without errors and its buttons respond. Please check yourself that it does what you meant."
+            let text = (change ? "Changed \(path). " : "Built \(path). It is one file and needs no server. ") + (notes.isEmpty ? "" : notes + "\n") + state + "\nTell me in your own words what to change."
             screen.stream(text)
             screen.endStream()
             lastReply.withLock { $0 = text }
             await agent.record(prompt, reply: text)
-            saved.withLock { $0 = true }
+            saved.withLock { $0 = result.page }
             return true
         } catch {
-            say(Task.isCancelled ? "Stopped. Nothing was saved." : "I could not finish the page: \(explain(error)) Nothing was saved.", .yellow)
-            return false
+            if Task.isCancelled { say("Stopped. Nothing was saved.", .yellow); return false }
+            return await stop("I could not finish this: \(explain(error)) Nothing was saved.")
         }
     }
-    guard saved.withLock({ $0 }) else { return true }
-    built = (path, change ? String("\(idea)\nLater wishes: \(prompt)".prefix(1_500)) : idea)
+    guard let page = saved.withLock({ $0 }) else { return true }
+    let app = BuiltApp(root: workspace.root, path: path, title: pageTitle(page), idea: change ? "\(idea)\nLater wishes: \(prompt)" : idea)
+    built = app
+    do { try shelf.remember(app) } catch { say("\(error)", .yellow) }
+    turnChange = ""
     await noteChanges()
     unsavedRequest = prompt
     // The user asked for this: what was built opens by itself.
-    if let page = await toolbox.pageFile(path), NSWorkspace.shared.open(page) { say("Opened in your browser.", .dim) } else { say("It could not be opened. Open \(path) yourself.", .yellow) }
+    await open(app)
     await showPicture(of: [path])
     if settings.voice == true { voice.speak(lastReply.withLock { $0 }) }
     return true
@@ -278,12 +306,9 @@ var built: (path: String, idea: String)?
     guard chatView else { return }
     var spoken = lastReply.withLock { $0 }
     let files = await toolbox.changed
-    if files.isEmpty, claimsChange(spoken) {
-        say("Checked: no file was changed by this reply.", .yellow)
-        tell("the app checked that your last reply changed no file, although it said so")
-    }
     if !files.isEmpty {
         turnChange = ""
+        say("Changed: " + files.sorted().joined(separator: ", "), .dim)
         await noteChanges()
         await showPicture(of: files)
         let passed = await testChanges()
@@ -572,12 +597,16 @@ var awaitsLook = false
     case "/plugins":
         say(plugins.all.map { "\($0.name)\($0.builtIn ? "" : " (added)"): \($0.description)" }.joined(separator: "\n"))
     case _ where prompt.hasPrefix("/plugin "): await handlePlugin(prompt.dropFirst(8).trimmingCharacters(in: .whitespaces))
+    case "/apps":
+        let lines = shelf.apps.reversed().map { "\($0.title)\($0.file == nil ? " (gone)" : ""): \(($0.root + "/" + $0.path as NSString).abbreviatingWithTildeInPath)" }
+        say(lines.isEmpty ? "No apps built yet. Describe one, such as: a tracker for my job applications." : lines.joined(separator: "\n") + "\nSay \"open my ...\" to open one.")
+        if let problem = shelf.problem { say(problem, .yellow) }
     case "/review": await review()
     case "/commit": await commit()
     case "/push": await push(asked: true)
     case "/show":
-        if let built, let page = await toolbox.pageFile(built.path) {
-            NSWorkspace.shared.open(page)
+        if let app = built ?? shelf.latest(in: workspace.root), app.file != nil {
+            await open(app)
         } else if FileManager.default.fileExists(atPath: pictureFile.path) { NSWorkspace.shared.open(pictureFile) } else { say("No picture yet. One is taken when a web page changes.", .dim) }
     case "/voice", "/voice on", "/voice off":
         settings.voice = prompt == "/voice" ? settings.voice != true : prompt == "/voice on"

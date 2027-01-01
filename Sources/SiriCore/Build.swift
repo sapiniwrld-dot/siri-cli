@@ -70,6 +70,11 @@ public func claimsChange(_ reply: String) -> Bool {
     reply.contains(/\b(?:(?:has|have) been|(?:was|were|is|are) (?:now |successfully )?|I(?:'ve| have)?(?: now| successfully)? )\s*(?:successfully )?(?:rewritten|written|created|updated|changed|edited|modified|added|fixed|saved|replaced|renamed|implemented)\b/.ignoresCase())
 }
 
+/// Whether a reply says that something was run or opened.
+public func claimsRun(_ reply: String) -> Bool {
+    reply.contains(/\bI(?:'ve| have)?(?: now| just| successfully| also)? (?:ran|run|opened|launched|started|executed|tested|tried (?:running|opening|it))\b|\b(?:has been|have been|was|were|is now|it's now) (?:successfully )?(?:opened|launched|executed|running)\b|\b(?:and|so) it (?:opened|ran|started|worked)\b/.ignoresCase())
+}
+
 /// Writes, tries out and repairs a page, and keeps the version with the fewest
 /// problems. `problems` is nil when the page could not be tried out.
 nonisolated(nonsending) public func bestPage(tries: Int = 3, draft: nonisolated(nonsending) (_ current: String?, _ problems: [String]) async throws -> String, check: nonisolated(nonsending) (String) async -> [String]?) async throws -> (page: String, problems: [String]?) {
@@ -187,6 +192,12 @@ func asksForLook(_ text: String) -> Bool {
     text.contains(/\b(?:colou?r\w*|dark|black|white|red|green|blue|pink|purple|orange|yellow|brown|gold|teal|gr[ae]y|pastel|neon|retro|theme|style|look|looks|background|font|bigger|smaller|larger)\b/.ignoresCase())
 }
 
+/// The title of a page built here.
+public func pageTitle(_ page: String) -> String {
+    let title = page.firstMatch(of: /<title>(.*?)<\/title>/).map { String($0.1).replacing("&lt;", with: "<").replacing("&amp;", with: "&") } ?? ""
+    return title.isEmpty ? "My page" : title
+}
+
 /// A complete file around the body.
 func wholePage(_ body: String, title: String? = nil) -> String {
     let heading = title.map { $0.replacing("&", with: "&amp;").replacing("<", with: "&lt;") } ?? body.firstMatch(of: /<h1[^>]*>([\s\S]*?)<\/h1>/.ignoresCase()).map { String($0.1).replacing(/<[^>]*>/, with: "").trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
@@ -226,19 +237,14 @@ extension Agent {
     }
 }
 
-/// Do not hide saved tracker values when a plan renames or removes a field.
-func preservesFields(old: AppPlan, new: AppPlan) -> Bool {
-    guard case .tracker(let before) = old else { return true }
-    guard case .tracker(let after) = new else { return false }
-    return Set(before.fields.map(\.name)).isSubset(of: Set(after.fields.map(\.name)))
-}
-
 public struct BuiltPage: Sendable {
     public var page: String
     /// Nil when it could not be tried out.
     public var problems: [String]?
     /// The wish changed nothing in the plan.
     public var unchanged = false
+    /// What to tell the user: what was there already, and what was not possible.
+    public var notes: [String] = []
 }
 
 extension Agent {
@@ -249,24 +255,38 @@ extension Agent {
             step("Planning the app")
             var best: BuiltPage?
             for _ in 1...3 {
-                let plan = try await planApp(idea, current: old?.plan, change: change)
-                if let old, !preservesFields(old: old.plan, new: plan) { throw ToolError("I cannot safely rename or remove tracker fields yet; the existing page and its saved data were left unchanged.") }
-                if let old, plan == old.plan, let current { return BuiltPage(page: current, problems: [], unchanged: true) }
+                var plan: AppPlan, notes: [String] = [], renames = old?.renames ?? []
+                switch (old?.plan, change) {
+                case (.tracker(let before)?, let wish?):
+                    let done = TrackerChange(wish: wish, plan: before)
+                    (plan, notes) = (.tracker(done.plan), done.notes)
+                    renames += done.renames
+                    if !done.rest.isEmpty, case .tracker(let new) = try await planApp(idea, current: plan, change: done.rest) {
+                        let whole = reconcile(new: new, old: done.plan, dropped: before.fields.map(\.name).filter { name in !done.plan.fields.contains { $0.name == name } })
+                        plan = .tracker(whole.plan)
+                        renames += whole.renames
+                        if whole.plan == done.plan { notes.append("I could not do this part: \(done.rest). I can add, rename and remove details, and change the choices, name and colors.") }
+                    }
+                case (.calculator?, let wish?) where calculatorNotes(for: wish) != nil:
+                    (plan, notes) = (old!.plan, calculatorNotes(for: wish)!)
+                default: plan = try await planApp(idea, current: old?.plan, change: change)
+                }
+                if let old, plan == old.plan, let current { return BuiltPage(page: current, problems: [], unchanged: true, notes: notes) }
                 // The entries stay with the id, so a changed app still has them.
-                let text = SiriCore.page(for: plan, id: old?.id ?? String(UUID().uuidString.prefix(8)))
-                step("Checking the page")
-                let problems = await tryOut(text, isApp: true)
+                let text = SiriCore.page(for: plan, id: old?.id ?? String(UUID().uuidString.prefix(8)), renames: renames)
+                step("Trying it out")
+                let problems = await tryOut(text, isApp: true, before: current)
                 try Task.checkCancellation()
-                best = BuiltPage(page: text, problems: problems)
+                best = BuiltPage(page: text, problems: problems, notes: notes)
                 if problems?.isEmpty ?? true { break }
             }
             return best!
         }
-        let result = try await bestPage(draft: { draft, problems in
+        let result = try await bestPage(tries: kind == .site ? 3 : 2, draft: { draft, problems in
             step(problems.isEmpty ? "Writing the page" : "Repairing the page")
             return try await writePage(idea, current: draft ?? current, change: change, problems: draft == nil ? known : problems)
         }, check: { page in
-            step("Checking the page")
+            step("Trying it out")
             return await tryOut(page, isApp: kind != .site)
         })
         return BuiltPage(page: result.page, problems: result.problems)

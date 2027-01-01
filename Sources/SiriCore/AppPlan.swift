@@ -139,26 +139,26 @@ func isArithmetic(_ formula: String, names: Set<String>) -> Bool {
 
 // MARK: - The page
 
-public func page(for plan: AppPlan, id: String, currency: String = Locale.current.currency?.identifier ?? "USD") -> String {
+public func page(for plan: AppPlan, id: String, currency: String = Locale.current.currency?.identifier ?? "USD", renames: [[String]] = []) -> String {
     let (title, accent, background) = switch plan {
     case .tracker(let plan): (plan.title, plan.accent, plan.background)
     case .calculator(let plan): (plan.title, plan.accent, plan.background)
     }
-    struct Saved: Codable { var id: String, currency: String, plan: AppPlan }
+    struct Saved: Codable { var id: String, currency: String, renames: [[String]], plan: AppPlan }
     let coder = JSONEncoder()
     coder.outputFormatting = .sortedKeys
     // "<" could end the script early.
-    let data = String(decoding: (try? coder.encode(Saved(id: id, currency: currency, plan: plan))) ?? Data(), as: UTF8.self).replacing("<", with: "\\u003c")
+    let data = String(decoding: (try? coder.encode(Saved(id: id, currency: currency, renames: renames, plan: plan))) ?? Data(), as: UTF8.self).replacing("<", with: "\\u003c")
     let body: String
     switch plan { case .tracker: body = trackerBody; case .calculator: body = calculatorBody }
     return wholePage("<script type=\"application/json\" id=\"siri-plan\">\(data)</script>\n\(colors(accent, background))\n\(body)", title: title)
 }
 
 /// The plan inside a page that was built from one.
-public func savedPlan(in page: String) -> (plan: AppPlan, id: String)? {
-    struct Saved: Codable { var id: String, plan: AppPlan }
+public func savedPlan(in page: String) -> (plan: AppPlan, id: String, renames: [[String]])? {
+    struct Saved: Codable { var id: String, renames: [[String]]?, plan: AppPlan }
     guard let found = page.firstMatch(of: /<script type="application\/json" id="siri-plan">(.*?)<\/script>/), let saved = try? JSONDecoder().decode(Saved.self, from: Data(found.1.utf8)) else { return nil }
-    return (saved.plan, saved.id)
+    return (saved.plan, saved.id, saved.renames ?? [])
 }
 
 private func colors(_ accent: Accent, _ background: Backdrop) -> String {
@@ -195,6 +195,9 @@ const money = value => new Intl.NumberFormat(undefined, { style: 'currency', cur
 const many = count => count + ' ' + plan.item + (count === 1 ? '' : 's');
 let entries = [], editing = null;
 try { entries = JSON.parse(localStorage.getItem(store)) || []; } catch { entries = []; }
+// Fields renamed since an entry was saved.
+for (const [from, to] of saved.renames || []) for (const entry of entries) if (from in entry && !(to in entry)) { entry[to] = entry[from]; delete entry[from]; }
+if ((saved.renames || []).length && entries.length) localStorage.setItem(store, JSON.stringify(entries));
 const status = fields.find(f => f.kind === 'choice'), sums = fields.filter(f => f.kind === 'money' || f.kind === 'number').slice(0, 1), tick = fields.find(f => f.kind === 'checkbox');
 $('title').textContent = plan.title; $('subtitle').textContent = plan.subtitle;
 
@@ -216,7 +219,9 @@ stop.onclick = clear;
 $('form').onsubmit = event => {
   event.preventDefault();
   const entry = editing || { id: Date.now() + '-' + Math.random().toString(36).slice(2, 8) };
-  fields.forEach((field, i) => { entry[field.name] = field.kind === 'checkbox' ? inputs[i].checked : inputs[i].value.trim(); });
+  fields.forEach((field, i) => { if (field.kind === 'checkbox') entry[field.name] = inputs[i].checked;
+    // A value this kind of field can not show stays, unless a new one is typed.
+    else if (!(editing && !inputs[i].value && inputs[i].dataset.kept)) entry[field.name] = inputs[i].value.trim(); });
   if (!editing) entries.unshift(entry);
   clear(); save(); inputs[0].focus();
 };
@@ -241,8 +246,8 @@ function show(field, entry) {
     box.onchange = () => { entry[field.name] = box.checked; save(); };
     cell.append(box);
   } else if (!value) cell.textContent = '';
-  else if (field.kind === 'money') cell.textContent = money(Number(value));
-  else if (field.kind === 'date') cell.textContent = new Date(value + 'T12:00').toLocaleDateString();
+  else if (field.kind === 'money' && Number.isFinite(Number(value))) cell.textContent = money(Number(value));
+  else if (field.kind === 'date' && /^\d{4}-\d\d-\d\d$/.test(value)) cell.textContent = new Date(value + 'T12:00').toLocaleDateString();
   else if (field.kind === 'link' && /^https?:\/\//i.test(value)) cell.append(make('a', 'Open', { href: value, target: '_blank', rel: 'noopener' }));
   else cell.textContent = value;
   return cell;
@@ -266,7 +271,7 @@ function draw() {
     const edit = make('button', 'Edit', { type: 'button', className: 'plain' }), remove = make('button', 'Delete', { type: 'button', className: 'danger' });
     edit.onclick = () => {
       editing = entry;
-      fields.forEach((field, i) => { if (field.kind === 'checkbox') inputs[i].checked = !!entry[field.name]; else inputs[i].value = entry[field.name] ?? ''; });
+      fields.forEach((field, i) => { if (field.kind === 'checkbox') inputs[i].checked = !!entry[field.name]; else { const value = entry[field.name] ?? ''; inputs[i].value = value; if (value && !inputs[i].value) inputs[i].dataset.kept = '1'; else delete inputs[i].dataset.kept; } });
       add.textContent = 'Save changes'; stop.hidden = false;
       $('form').scrollIntoView({ behavior: 'smooth', block: 'center' }); inputs[0].focus();
     };

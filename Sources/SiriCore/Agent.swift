@@ -150,14 +150,18 @@ public actor Agent {
 
     /// One request in a session of its own, without tools or the chat so far.
     func writeAlone(_ message: String, instructions: String, limit: Int) async throws -> String {
-        let writer = LanguageModelSession(model: model, instructions: instructions)
-        return try await writer.respond(to: message, options: GenerationOptions(maximumResponseTokens: limit)).content
+        let model = model
+        return try await limited(.seconds(75)) {
+            try await LanguageModelSession(model: model, instructions: instructions).respond(to: message, options: GenerationOptions(maximumResponseTokens: limit)).content
+        }
     }
 
     /// One answer in a fixed form, in a session of its own.
-    func writePlan<Plan: Generable>(_ kind: Plan.Type, _ message: String, _ instructions: String) async throws -> Plan {
-        let planner = LanguageModelSession(model: model, instructions: instructions)
-        return try await planner.respond(to: message, generating: kind, options: GenerationOptions(maximumResponseTokens: 900)).content
+    func writePlan<Plan: Generable & Sendable>(_ kind: Plan.Type, _ message: String, _ instructions: String) async throws -> Plan {
+        let model = model
+        return try await limited(.seconds(45)) {
+            try await LanguageModelSession(model: model, instructions: instructions).respond(to: message, generating: kind, options: GenerationOptions(maximumResponseTokens: 900)).content
+        }
     }
 
     /// Adds work done outside the chat, so that later messages can refer to it.

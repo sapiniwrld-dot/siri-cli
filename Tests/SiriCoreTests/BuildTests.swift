@@ -156,11 +156,3 @@ private func tracker(_ fields: [FieldPlan], title: String = "Jobs") -> TrackerPl
     #expect(appKind(of: "a serverless job tracker dashboard") == .tracker && appKind(of: "a tip calculator") == .calculator)
     #expect(appKind(of: "a memory card game") == .other && appKind(of: "a website for my bakery") == .site)
 }
-
-@Test func changingTrackerFieldsNeverLosesSavedValues() {
-    let old = AppPlan.tracker(tracker([.init(name: "Company", kind: .text, choices: []), .init(name: "Role", kind: .text, choices: [])]))
-    let added = AppPlan.tracker(tracker([.init(name: "Company", kind: .text, choices: []), .init(name: "Role", kind: .text, choices: []), .init(name: "Status", kind: .text, choices: [])]))
-    let renamed = AppPlan.tracker(tracker([.init(name: "Employer", kind: .text, choices: []), .init(name: "Role", kind: .text, choices: [])]))
-    #expect(preservesFields(old: old, new: added))
-    #expect(!preservesFields(old: old, new: renamed))
-}

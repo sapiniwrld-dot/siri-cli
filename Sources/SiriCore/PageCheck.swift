@@ -84,6 +84,61 @@ if (!document.querySelector('button,input,a,canvas,svg,img,section,p,table')) fo
 return [...new Set(found)].slice(0, 8);
 """
 
+/// Uses a tracker for what it is there for. Each step is one visit to the page;
+/// between steps it is opened again, as after closing the browser.
+private let trackerVisit = """
+const found = [], wait = ms => new Promise(r => setTimeout(r, ms));
+const plan = JSON.parse(document.getElementById('siri-plan').textContent).plan.tracker._0, form = document.getElementById('form');
+const rows = () => [...document.querySelectorAll('#rows tr')], inputs = () => [...form.querySelectorAll('input,select,textarea')];
+const shown = row => row ? [...row.cells].map(c => { const e = c.querySelector('select,input'); return e ? (e.type === 'checkbox' ? String(e.checked) : e.value) : c.textContent; }).join(' | ') : '';
+const row = name => rows().find(r => r.cells[0].textContent === name);
+const fire = e => { e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
+const button = (area, text) => [...(area || document).querySelectorAll('button')].find(b => b.textContent.startsWith(text));
+const expect = (ok, text) => { if (!ok) found.push(text); };
+const values = { number: '7', money: '7', date: '2027-01-15', link: 'https://example.com', note: 'Some note' };
+async function add(name, choice) {
+  plan.fields.forEach((f, i) => { const e = inputs()[i]; if (f.kind === 'choice') e.selectedIndex = Math.min(choice, e.options.length - 1); else if (f.kind === 'checkbox') e.checked = choice === 1; else e.value = i === 0 ? name : values[f.kind] || 'Word ' + i; });
+  button(form, 'Add').click(); await wait(30);
+}
+async function search(text) { const e = document.getElementById('search'); e.value = text; fire(e); await wait(30); }
+if (step === 'seed') { await add('Zebra old', 1); expect(row('Zebra old'), 'Adding an entry does not work.'); return found; }
+if (step === 'kept') {
+  expect(row('Zebra old'), 'An entry saved before the change is gone.');
+  const all = shown(row('Zebra old'));
+  for (const name of filled) { const i = plan.fields.findIndex(f => f.name === name); expect(i < 0 || !row('Zebra old') || shown(row('Zebra old')).split(' | ')[i], 'The saved value of "' + name + '" is gone after the change.'); }
+  return found;
+}
+if (step === 'use') {
+  expect(rows().length === 0, 'A new app starts with entries nobody made.');
+  await add('Zebra one', 0); await add('Quokka two', 1);
+  expect(rows().length === 2 && row('Zebra one') && row('Quokka two'), 'Adding an entry does not work.');
+  await search('zebra'); expect(rows().length === 1 && row('Zebra one'), 'Searching does not find an entry.');
+  await search('nothing like this'); expect(rows().length === 0, 'Searching shows entries that do not match.');
+  await search('');
+  const filter = document.getElementById('filter'), choice = plan.fields.findIndex(f => f.kind === 'choice');
+  if (choice >= 0) {
+    filter.value = plan.fields[choice].choices[1]; fire(filter); await wait(30);
+    expect(rows().length === 1 && row('Quokka two'), 'The filter shows the wrong entries.');
+    filter.value = ''; fire(filter); await wait(30);
+  }
+  const edit = button(row('Zebra one'), 'Edit');
+  expect(edit, 'An entry has no Edit button.');
+  if (edit) { edit.click(); await wait(30); inputs()[0].value = 'Yak three'; button(form, 'Save').click(); await wait(30); }
+  expect(row('Yak three') && !row('Zebra one') && rows().length === 2, 'Editing an entry does not work.');
+  return found;
+}
+if (step === 'again') {
+  expect(rows().length === 2 && row('Yak three'), 'Entries are gone after the page is opened again.');
+  const remove = button(row('Yak three'), 'Delete');
+  expect(remove, 'An entry has no Delete button.');
+  if (remove) { remove.click(); await wait(30); }
+  expect(!row('Yak three') && row('Quokka two'), 'Deleting an entry does not work.');
+  return found;
+}
+expect(rows().length === 1 && row('Quokka two'), 'A deleted entry comes back after the page is opened again.');
+return found;
+"""
+
 /// Tries out a page in a separate process (`siri --check-page`), like the
 /// pictures: no internet, nothing saved, and it can not freeze the chat.
 @MainActor
@@ -109,50 +164,87 @@ public final class PageChecker: NSObject, WKNavigationDelegate {
         return action.navigationType == .linkActivated && action.request.url?.fragment != nil && action.request.url?.path == webView.url?.path ? .allow : .cancel
     }
 
+    private func open(_ text: String) async {
+        loaded = false
+        // For a page from a file, WebKit reports every mistake as just "Script error.".
+        view.loadHTMLString(text, baseURL: URL(string: "https://page.invalid/"))
+        try? await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<100 where view.isLoading { try? await Task.sleep(for: .milliseconds(50)) }
+        try? await Task.sleep(for: .milliseconds(200))
+        loaded = true
+    }
+
+    private func run(_ script: String, _ values: [String: Any]) async -> [String]? {
+        try? await view.callAsyncJavaScript(script, arguments: values, contentWorld: .page) as? [String]
+    }
+
     /// What does not work, in words for the model. Nil when it could not be tried.
-    public static func check(_ page: URL, isApp: Bool) async -> [String]? {
+    /// `before` is the version that a changed tracker replaces: what was saved with
+    /// it has to be there still.
+    static func check(_ text: String, isApp: Bool, before: String? = nil) async -> [String]? {
         NSApplication.shared.setActivationPolicy(.prohibited)
         guard let rules = await offlineRules() else { return nil }
-        // For a page from a file, WebKit reports every mistake as just "Script error.".
-        guard let text = try? String(contentsOf: page, encoding: .utf8) else { return nil }
-        let lines = (try? JSONEncoder().encode(text.components(separatedBy: "\n"))).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
-        let checker = PageChecker(rules: rules, lines: lines)
-        checker.view.loadHTMLString(text, baseURL: URL(string: "https://page.invalid/"))
-        try? await Task.sleep(for: .milliseconds(100))
-        for _ in 0..<100 where checker.view.isLoading { try? await Task.sleep(for: .milliseconds(50)) }
-        try? await Task.sleep(for: .milliseconds(300))
-        checker.loaded = true
-        guard let found = try? await checker.view.callAsyncJavaScript(visitor, arguments: ["isApp": isApp], contentWorld: .page) as? [String] else { return nil }
-        return (checker.reloads ? ["A form reloads the page, which loses the input. Call event.preventDefault() when it is submitted."] : []) + found
+        func checker() -> PageChecker {
+            PageChecker(rules: rules, lines: (try? JSONEncoder().encode(text.components(separatedBy: "\n"))).map { String(decoding: $0, as: UTF8.self) } ?? "[]")
+        }
+        let first = checker()
+        await first.open(text)
+        guard var found = await first.run(visitor, ["isApp": isApp]) else { return nil }
+        if first.reloads { found.insert("A form reloads the page, which loses the input. Call event.preventDefault() when it is submitted.", at: 0) }
+        guard let (plan, _, renames) = savedPlan(in: text), case .tracker = plan else { return found }
+        // Each has a browser memory of its own.
+        let user = checker()
+        for step in ["use", "again", "end"] {
+            await user.open(text)
+            guard let more = await user.run(trackerVisit, ["step": step, "filled": []]) else { return found + ["The list can not be used."] }
+            found += more
+            if !more.isEmpty { return found }
+        }
+        guard let before, case .tracker(let old)? = savedPlan(in: before)?.plan else { return found }
+        let owner = checker()
+        await owner.open(before)
+        guard await owner.run(trackerVisit, ["step": "seed", "filled": []]) == [] else { return found }
+        await owner.open(text)
+        // The names these fields have now.
+        let names = old.fields.filter { $0.kind != .link }.map { field in renames.reduce(field.name) { $0 == $1[0] ? $1[1] : $0 } }
+        return found + (await owner.run(trackerVisit, ["step": "kept", "filled": names]) ?? ["Saved entries could not be checked."])
     }
 }
 
-/// For `--check-page`: prints the problems as JSON.
+/// For `--check-page app|site FILE [OLD-FILE]`: prints the problems as JSON.
 public func checkPageCommand(_ arguments: [String]) async -> Int32 {
-    guard arguments.count == 2, let found = await PageChecker.check(URL(fileURLWithPath: arguments[1]), isApp: arguments[0] == "app"), let data = try? JSONEncoder().encode(found.map { String($0.prefix(300)) }) else { return 1 }
+    let pages = arguments.dropFirst().map { try? String(contentsOfFile: $0, encoding: .utf8) }
+    guard (1...2).contains(pages.count), let page = pages[0], let found = await PageChecker.check(page, isApp: arguments[0] == "app", before: pages.count > 1 ? pages[1] : nil),
+          let data = try? JSONEncoder().encode(found.map { String($0.prefix(300)) }) else { return 1 }
     FileHandle.standardOutput.write(data)
     return 0
 }
 
 /// Tries out a page outside the project, in a folder of its own, so that it can
 /// see no other files. Nil when that was not possible.
-public func tryOut(_ page: String, isApp: Bool) async -> [String]? {
+public func tryOut(_ page: String, isApp: Bool, before: String? = nil) async -> [String]? {
     let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("siri-page-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appendingPathComponent("index.html")
     guard let program = Bundle.main.executableURL, (try? writePrivately(Data(page.utf8), to: file)) != nil else { return nil }
+    var files = [file.path]
+    if let before {
+        let old = folder.appendingPathComponent("before.html")
+        guard (try? writePrivately(Data(before.utf8), to: old)) != nil else { return nil }
+        files.append(old.path)
+    }
     let process = Process(), pipe = Pipe()
     process.executableURL = program
-    process.arguments = ["--check-page", isApp ? "app" : "site", file.path]
+    process.arguments = ["--check-page", isApp ? "app" : "site"] + files
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
     guard (try? process.run()) != nil else { return nil }
-    let end = ContinuousClock.now + .seconds(45)
+    let end = ContinuousClock.now + .seconds(30)
     while process.isRunning {
         if Task.isCancelled || ContinuousClock.now > end {
             kill(process.processIdentifier, SIGKILL)
-            return Task.isCancelled ? nil : ["The page freezes: a loop in its code never ends."]
+            return Task.isCancelled ? nil : ["The page did not finish its test in 30 seconds. A loop in its code may never end."]
         }
         try? await Task.sleep(for: .milliseconds(50))
     }

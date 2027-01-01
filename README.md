@@ -68,7 +68,7 @@ Ctrl-C stops the current reply and the voice.
 
 **Plugins** are folders with a `SKILL.md`: a header with `name`, `description` and `keywords`, then up to 4,000 characters of know-how. When a message contains a keyword, the text is added to it. Plugins cannot run code. Architecture, cloud, networking and remote access are built in.
 
-**Small web apps.** Describe a tracker, calculator, or page in chat and Siri can create a single HTML file inside the current project. File changes follow the selected mode. After saving, it opens the page in your default browser; say "run it now" to open it again during the same chat. Pages run locally; tracker data is kept in the browser. The automatic check is limited, so try the page yourself. Games and complex requests may fail.
+**Small web apps.** Describe a tracker, calculator, or page in chat and Siri can create a single HTML file inside the current project. File changes follow the selected mode. After saving, it opens the page in your default browser; say "run it now", or later "open my job tracker", to open it again. `/apps` lists what was built. You can rename fields without losing entries. Pages run locally; tracker data is kept in the browser. The automatic check is limited, so try the page yourself. Games and complex requests may fail.
 
 **Apps.** "Open index.html in Safari" works, and always asks first.
 

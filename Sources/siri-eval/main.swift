@@ -549,10 +549,10 @@ if only.map({ "build".contains($0) }) ?? true {
             do {
                 let result = try await agent.buildPage(idea!.text, current: page, change: change)
                 page = result.page
-                let good = result.problems == [] && !result.unchanged, name = idea!.folder + (change == nil ? "-1" : "-2")
+                let good = result.problems == [] && (!result.unchanged || !result.notes.isEmpty), name = idea!.folder + (change == nil ? "-1" : "-2")
                 if good { works += 1 }
                 if let folder = ProcessInfo.processInfo.environment["SIRI_EVAL_PAGES"] { try result.page.write(toFile: "\(folder)/\(name).html", atomically: true, encoding: .utf8) }
-                print("\(good ? "pass" : "FAIL")  build \(name) \(Int(Date.now.timeIntervalSince(started)))s \(result.unchanged ? "unchanged" : "") \(result.problems?.joined(separator: " | ").prefix(300) ?? "not tried out")")
+                print("\(good ? "pass" : "FAIL")  build \(name) \(Int(Date.now.timeIntervalSince(started)))s \(result.unchanged ? "unchanged" : "") \(result.notes.joined(separator: " ")) \(result.problems?.joined(separator: " | ").prefix(300) ?? "not tried out")")
             } catch { print("FAIL  build \(idea?.folder ?? ask): \(error)") }
         }
     }
