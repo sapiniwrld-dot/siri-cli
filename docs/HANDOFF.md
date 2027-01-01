@@ -4,7 +4,7 @@
 
 > Continue the siri-cli project in `~/Projects/siri-cli`. That is the working copy; `~/IdeaProjects/siri-cli` is a clone for the editor, so only pull there. Read `AGENTS.md`, this file and `docs/design.md`. Run `git status`, `git log --oneline -5` and `swift test` to see the real state, and never discard, stash or reset uncommitted work.
 >
-> The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. First target: 10 of 10 files in the "big" evaluation, repeatedly.
+> The user's goal: an agent that does not give up and finishes big tasks quickly, efficiently and correctly, without error messages. Reached: the same change in 10 files, and most other big requests ("big" and "wide" in `siri-eval`). Weakest now: fixing failing tests ("test loop", about half).
 >
 > Then go on in order:
 > 1. Do the numbered list at the end of step 0. Judge each change with `siri-eval`, before and after: build with `swift build -c release`, then `SIRI_EVAL_TRACE=1 SIRI_EVAL_ONLY=<part> caffeinate -i .build/release/siri-eval`. A whole run takes about 7 minutes. Read the trace and find the cause before changing code. Change one thing at a time.
@@ -33,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next.** All 131 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next.** All 143 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -47,7 +47,7 @@ Version 3 so far:
    | No whole-file replacement on a file's first turn | 10 in all 8 runs, none damaged | 36 to 73 s |
 
    Causes, from the traces: told only to "make the change", the model typed the changed file as its reply; in the first part it read up to ten files at once and ran out of memory or tool calls; it sent `edit_file` and a badly retyped `write_file` at the same moment. A file now counts as done only when the app saw it change; otherwise it gets 2 turns, or 3 after an error, and is then named for the user to check.
-   Limits: `firstPart` needs a change request with "all", "every", "each" or "both" and at least three named files, and nothing else to do (`oneByOne`). Other big requests still start with everything at once and go on only after they run out of room; no evaluation covers them yet. The failure after 1 part from the earlier notes did not come back in 20 runs and is unexplained; a refused `run_command` is the likely reason, because it ends the request on purpose.
+   Limits: `firstPart` needs a change request with a numbered range, "all", "every", "each" or "both" and at least three named files, and nothing else to do (`oneByOne`), or a rename. Other big requests start with everything at once and go on when they run out of room.
 
    **C. Direct replies. Measured on 2026-12-31, half of it kept.** Alternating runs with the same code, only `Prompt.swift` swapped:
 
@@ -62,7 +62,13 @@ Version 3 so far:
    Weak in both: general questions such as "What does git stash do?" often end in "not found in the project". "several: two files" failed in all 4 full runs, because `cart.py` kept the old name after a rename.
 
    Then, in this order:
-   1. Add an evaluation for a big request that is not the same change in many files, and make it work.
+   1. Done 2026-12-31: other big requests. `SIRI_EVAL_ONLY=wide` has four: a numbered range without "all", a 900-line file, a rename across the project, four new files. 1 of 4 in two runs before, 4, 4 and 3 of 4 after. The rename went from 80 to 116 s (when the model did it) to 2 s.
+      - **The failure after 1 part is explained.** When a prompt or a tool result alone overfills the memory, the framework throws the internal type `GenerativeError`, not `LanguageModelError`, so the `catch` missed it. `isOutOfRoom` knows both. It can only recognize the internal one by its text, so check it after macOS updates.
+      - A numbered range counts as "every file".
+      - For a rename, a file is done when the old name is gone. A plain rename is done by the app itself (`renameByItself`); each file is still shown and asked about.
+      - A long file shows the parts the request names (`partsNamed`). A file seen only in part can not be replaced whole.
+      - Warnings about lost functions count per change, not per request.
+      Still open: the model sometimes forgets one of several changes and says it is done.
    2. Done 2026-12-31: C measured.
    3. Done 2026-12-31: installed to `~/.local/bin/siri`; approving and rejecting a change through `--acp` works with the installed copy.
    4. Done 2026-12-31: edits that used to fail. No overall gain: in alternating runs "several" gave 21 of 30 against 22 of 30 before, and the test loop 8 of 15 against 9 of 15. Kept because the rename across two files went from 0 to 2 of 4, and because a deleted function no longer goes unnoticed. An empty `oldText` adds to the end of the file; refused, the model replaced the whole file. `lostDefinitions` also notices a lost function when a new one starts with the same line. An edit sent twice is reported as done. When the model looks for a renamed name in a file that only uses it, the error holds the exact edit as one block. Tried and dropped: listing every line that shares a name with the wrong `oldText` (7 of 15). Still open: files that use the old name but that the model never tries to edit.

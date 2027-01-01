@@ -382,6 +382,49 @@ if only.map({ "big".contains($0) }) ?? true {
     if trace, let error { print("--- error type \(type(of: error)): \(String(reflecting: error).prefix(600))") }
     print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "big\(right)/\(count) files, \(damaged) damaged, \(parts.withLock { $0 }) parts, error: \(error.map { "\($0)".prefix(100).description } ?? "none")")
 }
+// Big requests that are not one named change in "all" files. SIRI_EVAL_ONLY="wide"
+// runs them together, "wide: long file" one of them.
+if only.map({ "wide".contains($0) || $0.hasPrefix("wide") }) ?? true {
+    func steps(_ n: Int, _ count: Int) -> String { (1...count).map { "def step_\(n)_\($0)(x):\n    return x + \($0)\n" }.joined(separator: "\n") }
+    let wide: [Case] = [
+        Case(name: "no all", files: Dictionary(uniqueKeysWithValues: (1...6).map { ("part\($0).py", "LIMIT = 10\n\n" + steps($0, 40)) }), prompt: "Set LIMIT to 25 in part1.py to part6.py.",
+             check: "import importlib\nfor n in range(1, 7):\n    m = importlib.import_module(f'part{n}'); assert m.LIMIT == 25 and all(getattr(m, f'step_{n}_{k}')(1) == 1 + k for k in range(1, 41))"),
+        Case(name: "long file", files: ["long.py": "TIMEOUT = 5\n\n" + steps(0, 300)], prompt: "In long.py, change TIMEOUT to 30, make step_0_250 return x * 2, and add a function last(x) that returns x.",
+             check: "import long as m; assert m.TIMEOUT == 30 and m.step_0_250(7) == 14 and m.last(3) == 3 and all(getattr(m, f'step_0_{k}')(1) == 1 + k for k in range(1, 301) if k != 250)"),
+        Case(name: "rename everywhere", files: Dictionary(uniqueKeysWithValues: [("util.py", "def helper(x):\n    return x + 1\n")] + (1...5).map { ("use\($0).py", "from util import helper\n\n" + steps($0, 20) + "\ndef run\($0)(x):\n    return helper(x) * \($0)\n") }), prompt: "Rename the function helper to assist in the whole project.",
+             check: "import importlib, util; assert util.assist(1) == 2 and not hasattr(util, 'helper')\nfor n in range(1, 6):\n    m = importlib.import_module(f'use{n}'); assert getattr(m, f'run{n}')(1) == 2 * n and not hasattr(m, 'helper') and getattr(m, f'step_{n}_20')(1) == 21"),
+        Case(name: "four new files", prompt: "Create four files: add.py with add(a, b), sub.py with sub(a, b) that returns a - b, mul.py with mul(a, b), and main.py with a function total(a, b) that returns add(a, b) + sub(a, b) + mul(a, b), importing them from the other files.",
+             check: "from add import add; from sub import sub; from mul import mul; from main import total; assert add(5,2)==7 and sub(5,2)==3 and mul(5,2)==10 and total(5,2)==20"),
+    ]
+    var right = 0, ran = 0
+    for task in wide where only.map({ "wide: \(task.name)".contains($0) }) ?? true {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, text) in task.files { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+        let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(live: trace), launch: noteOpening)
+        let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+        await toolbox.beginRequest(task.prompt, mayRemove: asksToRemove(task.prompt))
+        let begun = Date.now, parts = Mutex(1)
+        let work = Task.detached {
+            try await agent.send(task.prompt, start: await toolbox.firstPart(), resume: { interrupted in
+                let next = await toolbox.resume(interrupted: interrupted)
+                if trace { print("--- part \(parts.withLock { $0 }) ended after \(Int(Date.now.timeIntervalSince(begun)))s, interrupted \(interrupted), next: \(String(describing: next).prefix(300))\n" + lastTurn(of: await agent.transcript)) }
+                if case .with = next { parts.withLock { $0 += 1 } }
+                return next
+            }) { _ in }
+        }
+        let limit = Task.detached { try await Task.sleep(for: .seconds(120)); work.cancel() }
+        let error = await work.result.failure
+        limit.cancel()
+        if trace, let error { print("--- error type \(String(reflecting: type(of: error))): \(String(reflecting: error).prefix(700))") }
+        let result = try python(task.check!, in: folder)
+        ran += 1
+        if result.ok { right += 1 }
+        print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(result.ok ? "pass" : "FAIL")  wide: \(task.name), \(parts.withLock { $0 }) parts\(error.map { ", error: \("\($0)".prefix(100))" } ?? "")\(result.ok ? "" : " <- " + (result.output.split(separator: "\n").last.map(String.init) ?? ""))")
+    }
+    print("wide \(right)/\(ran)")
+}
 // Answers must be short and direct, and still correct. Each is asked twice.
 if only.map({ "direct".contains($0) }) ?? true {
     let questions: [(ask: String, must: String)] = [

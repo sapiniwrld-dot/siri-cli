@@ -644,3 +644,156 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(await tools.editFile("calc.py", oldText: "return a - b", newText: "return a + b") == "Edited.")
     #expect(await tools.editFile("calc.py", oldText: "return a - b", newText: "return a + b").contains("already has this change"))
 }
+
+@Test func everyKindOfFullMemoryIsRecognized() {
+    // The framework throws this undocumented type when a prompt or a tool result
+    // alone is too big. Its text, taken from a real run:
+    struct GenerativeError: Error, CustomDebugStringConvertible { var debugDescription: String }
+    #expect(isOutOfRoom(GenerativeError(debugDescription: "Provided 9,168 tokens, but the maximum allowed is 8,192.::inferenceFailed::leaves no room to generate within the model's 8192-token context window")))
+    #expect(!isOutOfRoom(GenerativeError(debugDescription: "The model is missing.")))
+    #expect(!isOutOfRoom(CancellationError()))
+    #expect(explain(GenerativeError(debugDescription: "Provided 9 tokens, but the maximum allowed is 8.")).contains("one file"))
+}
+
+@Test func aNumberedRangeMeansEveryFile() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    for n in 1...3 { try box.put("p\(n).txt", "one\n") }
+    await tools.beginRequest("Set one to two in p1.txt to p3.txt.")
+    #expect(await tools.firstPart()?.contains("only on p1.txt") == true)
+}
+
+@Test func aRenameCoversEveryFileThatUsesTheName() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("util.py", "def helper(x):\n    return x\n")
+    try box.put("use.py", "from util import helper\n\nprint(helper(1))\n")
+    try box.put("other.py", "helpers = 1\n")
+    await tools.beginRequest("Rename the function helper to assist in the whole project and improve the code.")
+    let first = try #require(await tools.firstPart())
+    #expect(first.contains("only on use.py") && first.contains("every helper") && first.contains("newText assist"))
+    _ = await tools.readFile("use.py", startLine: nil)
+    #expect(await tools.editFile("use.py", oldText: "import helper", newText: "import assist") == "Edited.")
+    // Changed, but the old name is still there.
+    guard case .with(let again) = await tools.resume(interrupted: false) else { Issue.record("stops early"); return }
+    #expect(again.contains("use.py still contains helper"))
+    _ = await tools.readFile("use.py", startLine: nil)
+    #expect(await tools.editFile("use.py", oldText: "print(helper(1))", newText: "print(assist(1))") == "Edited.")
+    guard case .with(let next) = await tools.resume(interrupted: false) else { Issue.record("forgets util.py"); return }
+    #expect(next.contains("only on util.py"))
+    _ = await tools.readFile("util.py", startLine: nil)
+    #expect(await tools.editFile("util.py", oldText: "def helper", newText: "def assist") == "Edited.")
+    #expect(await tools.resume(interrupted: false) == .done)
+}
+
+@Test func renamesAreRecognized() {
+    #expect(renameAsked(in: "Rename the function `helper` to `assist`.")! == ("helper", "assist"))
+    #expect(renameAsked(in: "In area.py rename f to area, including where it is called.")! == ("f", "area"))
+    #expect(renameAsked(in: "please rename class Foo to Bar")! == ("Foo", "Bar"))
+    for other in ["Rename step1.py to step4.py", "Rename it", "Change a to b", "How do I rename a branch to main?", "Rename a to a"] { #expect(renameAsked(in: other) == nil, "\(other)") }
+}
+
+@Test func aRenameThatNeverFinishesStillEnds() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    for name in ["a.py", "b.py"] { try box.put(name, "helper = 1\n") }
+    await tools.beginRequest("Rename helper to assist everywhere and improve it")
+    _ = await tools.firstPart()
+    var parts = 1
+    while case .with = await tools.resume(interrupted: true) { parts += 1; try #require(parts < 20) }
+    #expect(parts <= 6)
+    // A file that has to stay is not handed out.
+    await tools.beginRequest("Rename helper to assist, but do not touch b.py")
+    #expect(await tools.firstPart() == nil)
+}
+
+@Test func anAskedRenameReplacesEveryUseInTheFile() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui), code = "from util import helper\n\nhelpers = 1\nprint(helper(1), helper(2))\n"
+    try box.put("use.py", code)
+    await tools.beginRequest("Rename helper to assist everywhere and improve it")
+    #expect(await tools.firstPart()?.contains("oldText helper and newText assist") == true)
+    _ = await tools.readFile("use.py", startLine: nil)
+    #expect(await tools.editFile("use.py", oldText: "helper", newText: "other").contains("matches")) // not what was asked
+    #expect(await tools.editFile("use.py", oldText: "helper", newText: "assist") == "Edited.")
+    #expect(box.get("use.py") == "from util import assist\n\nhelpers = 1\nprint(assist(1), assist(2))\n") // whole names only
+    #expect(ui.asked.withLock { $0.count } == 1)
+    try box.put("use.py", code)
+    await tools.beginRequest("Fix use.py")
+    _ = await tools.readFile("use.py", startLine: nil)
+    #expect(await tools.editFile("use.py", oldText: "helper", newText: "assist").contains("matches"))
+}
+
+@Test func longFilesShowThePartsTheRequestNames() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    let lines = (1...900).map { "def step_\($0)(x): return x + \($0)" }
+    try box.put("long.py", lines.joined(separator: "\n") + "\n")
+    await tools.beginRequest("Make step_700 in long.py return x")
+    let shown = await tools.readFile("long.py", startLine: nil)
+    #expect(shown.contains("def step_1(") && shown.contains("def step_700(") && !shown.contains("def step_400("))
+    #expect(shown.contains("[lines 1-") && shown.contains("of 900") && shown.count < 3_000)
+    #expect(await tools.readFile("long.py", startLine: 400).contains("def step_400(")) // any part can still be read
+    // Nothing named: the first page, as before.
+    await tools.beginRequest("Explain long.py")
+    #expect(await tools.readFile("long.py", startLine: nil).contains("Use startLine"))
+}
+
+@Test func aPlainRenameIsDoneByTheApp() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("util.py", "def helper(x):\n    return x\n")
+    try box.put("use.py", "from util import helper\n\nhelpers = helper(1)\n")
+    try box.put("other.py", "x = 1\n")
+    await tools.beginRequest("Please rename the function helper to assist in the whole project.")
+    let note = try #require(await tools.firstPart())
+    #expect(note.contains("already") && note.contains("use.py, util.py") && !note.contains("other.py"))
+    #expect(box.get("use.py") == "from util import assist\n\nhelpers = assist(1)\n")
+    #expect(box.get("util.py") == "def assist(x):\n    return x\n")
+    #expect(ui.asked.withLock { $0.count } == 2) // each file is still asked about
+    #expect(await tools.resume(interrupted: false) == .done)
+    _ = await tools.undo()
+    #expect(box.get("util.py") == "def helper(x):\n    return x\n")
+}
+
+@Test func aRefusedRenameStopsAtOnce() async throws {
+    let box = try Sandbox(), ui = FakeUI(answer: false), tools = try box.toolbox(ui)
+    for name in ["a.py", "b.py"] { try box.put(name, "helper = 1\n") }
+    await tools.beginRequest("Rename helper to assist everywhere")
+    #expect(await tools.firstPart()?.contains("refused") == true)
+    #expect(ui.asked.withLock { $0.count } == 1)
+    #expect(box.get("a.py") == "helper = 1\n" && box.get("b.py") == "helper = 1\n")
+    #expect(await tools.resume(interrupted: false) == .done)
+}
+
+@Test func unclearRenamesAreLeftToTheModel() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("a.py", "helper = 1\n")
+    try box.put("b.py", "helper = 2\nassist = 3\n")
+    await tools.beginRequest("Rename helper to assist everywhere") // the new name is taken
+    _ = await tools.firstPart()
+    await tools.beginRequest("Rename helper to aid in a.py and set it to 5")
+    _ = await tools.firstPart()
+    #expect(ui.asked.withLock { $0.isEmpty } && box.get("a.py") == "helper = 1\n")
+    await tools.beginRequest("In a.py rename helper to aid, including where it is called.")
+    #expect(await tools.firstPart()?.contains("already") == true)
+    #expect(box.get("a.py") == "aid = 1\n" && box.get("b.py")?.hasPrefix("helper") == true)
+    let plan = try box.toolbox(ui, mode: .plan)
+    await plan.beginRequest("Rename aid to helper everywhere")
+    #expect(await plan.firstPart() == nil && box.get("a.py") == "aid = 1\n")
+}
+
+@Test func aFileSeenInPartIsNeverReplacedWhole() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui), text = (1...900).map { "x_\($0) = \($0)" }.joined(separator: "\n") + "\n"
+    try box.put("long.py", text)
+    await tools.beginRequest("Set x_700 to 1 in long.py")
+    _ = await tools.readFile("long.py", startLine: nil)
+    #expect(await tools.writeFile("long.py", content: "x_700 = 1\n").contains("only parts"))
+    #expect(box.get("long.py") == text && ui.asked.withLock { $0.isEmpty })
+    #expect(await tools.editFile("long.py", oldText: "x_700 = 700", newText: "x_700 = 1") == "Edited.")
+    #expect(await tools.writeFile("long.py", content: "x_700 = 1\n").contains("only parts"))
+}
+
+@Test func everyChangeGetsItsOwnWarnings() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("a.py", "def a():\n    return 1\n\ndef b():\n    return 2\n")
+    _ = await tools.readFile("a.py", startLine: nil)
+    for _ in 1...2 { #expect(await tools.editFile("a.py", oldText: "def a():\n    return 1", newText: "x = 1").contains("delete a")) }
+    #expect(await tools.editFile("a.py", oldText: "return 2", newText: "return 3") == "Edited.")
+    #expect(await tools.editFile("a.py", oldText: "def a():\n    return 1", newText: "x = 1").contains("delete a"))
+    #expect(ui.asked.withLock { $0.count } == 1)
+}

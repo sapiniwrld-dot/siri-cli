@@ -50,6 +50,14 @@ public actor Toolbox {
     private var tries = 0
     /// Whether the request is the same change in many files and nothing else.
     private var oneByOne = false
+    /// The old and new name when the request is a rename.
+    private var rename: (old: String, new: String)?
+    /// Every name in the request, to find the parts of a long file it is about.
+    private var mentioned: Set<String> = []
+    /// Whether the request is a rename and nothing else.
+    private var onlyRename = false
+    /// Files that are longer than what the model saw of them.
+    private var partly: Set<URL> = []
     private var outOfCalls = false
     /// Set after the memory was full: less text per part.
     private var small = false
@@ -84,10 +92,17 @@ public actor Toolbox {
         // "Do all files need a change?" is a question; "Can you change them?" is not.
         let asks = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") && !request.contains(/^\s*(?:can|could|would|will|please)\b/.ignoresCase())
         let hasFileName = wantsChange && !excludes && !asks && request.contains(/\w\.\w/)
-        named = hasFileName ? namedFiles(in: request, files: (try? workspace.resolve(".")).map { workspace.files(under: $0).paths.map(workspace.relative) } ?? []) : []
-        sweeping = request.contains(/\b(?:all|every|each|both)\b/.ignoresCase())
+        mentioned = Set(request.prefix(4_000).matches(of: /[A-Za-z_]\w{2,}/).map { String($0.0) })
+        rename = excludes || asks ? nil : renameAsked(in: request)
+        let files = hasFileName || rename != nil ? (try? workspace.resolve(".")).map { workspace.files(under: $0).paths.map(workspace.relative) } ?? [] : []
+        named = hasFileName ? namedFiles(in: request, files: files) : []
+        // Without a file name, a rename is meant for every file that uses the name.
+        let everywhere = rename != nil && !request.contains(/\w\.\w/)
+        if everywhere { named = files.filter(hasOldName) }
+        onlyRename = rename != nil && asksOnlyToRename(request, files: named)
+        sweeping = rename != nil || !numberedNames(in: request).isEmpty || request.contains(/\b(?:all|every|each|both)\b/.ignoresCase())
         let more = request.contains(/\b(?:creat|new file|then|run|test|delet|mov|cop|merg|split|commit)/.ignoresCase())
-        oneByOne = sweeping && !more && named.count >= 3
+        oneByOne = sweeping && !more && named.count >= (everywhere ? 1 : 3)
         held = false
         focus = nil
         tries = 0
@@ -118,6 +133,7 @@ public actor Toolbox {
     /// files goes one file at a time from the start: left to itself, the model
     /// reads them all at once and runs out of memory or tool calls.
     public func firstPart() -> String? {
+        if let note = renameByItself() { return note }
         guard oneByOne, modes.current != .plan, let first = named.first else { return nil }
         focus = first
         startPart()
@@ -125,26 +141,49 @@ public actor Toolbox {
         return turn(for: first, done: "")
     }
 
+    /// A plain rename needs no model, which typed whole files for it. Every file
+    /// still goes through the same checks and questions as other changes.
+    private func renameByItself() -> String? {
+        guard onlyRename, let rename, modes.current != .plan, !named.isEmpty else { return nil }
+        let uses = named.filter(hasOldName)
+        guard !uses.isEmpty, !uses.contains(where: { name in
+            guard let url = try? workspace.resolve(name), let data = try? workspace.data(at: url), let text = try? workspace.text(data, name: name) else { return true }
+            return !wholeWord(rename.new, in: text).isEmpty // the new name is taken
+        }) else { return nil }
+        startPart()
+        for name in uses {
+            guard let url = try? workspace.resolve(name), let data = try? workspace.data(at: url) else { continue }
+            seen[url] = data
+            _ = editFile(name, oldText: rename.old, newText: rename.new)
+            if refused { return "[The user refused this rename. Do not change anything. Ask in one short sentence what they want instead.]" }
+        }
+        allowMoreCalls()
+        let done = uses.filter { !hasOldName($0) }, left = uses.filter(hasOldName)
+        named = left
+        return "[The app has already renamed \(rename.old) to \(rename.new) in \(done.joined(separator: ", "))." + (left.isEmpty ? " Nothing is left to do. Do not call any tools. Reply with one short sentence that says so.]" : " It did not work in \(left.joined(separator: ", ")). Do that now.]")
+    }
+
     /// Naming the tools matters: told only to "make the change", the model typed
     /// the whole changed file as its reply.
     private func turn(for name: String, done: String, again: Bool = false) -> String {
         "[Work only on \(name) now; the app takes care of the other files." + (done.isEmpty ? "" : " Done so far, do not do it again:\n\(done)\n")
-            + (again ? " \(name) is not changed yet." : "")
-            + " 1. call read_file on \(name). 2. call edit_file with only the lines that change. Never write the file in your reply. Then reply with one short sentence.]"
+            + (again ? (rename != nil && changed.contains(name) ? " \(name) still contains \(rename!.old)." : " \(name) is not changed yet.") : "")
+            + (rename.map { " For this rename, call edit_file once with oldText \($0.old) and newText \($0.new); the app then replaces every \($0.old) in the file." } ?? "")
+            + " 1. call read_file on \(name). 2. call edit_file\(rename == nil ? " with only the lines that change" : ""). Never write the file in your reply. Then reply with one short sentence.]"
     }
 
     /// Called when the model stopped. A request that ran out of memory or tool
     /// calls, or that missed files it names, goes on in a fresh session.
     public func resume(interrupted: Bool) -> Resume {
         if refused { return interrupted ? .stop : .done }
-        if let focus, !changed.contains(focus) {
+        if let focus, !isFinished(focus) {
             // The model may say that it is done, but the file did not change. It
             // gets a few turns at most, so this always ends.
             tries += 1
             let trouble = interrupted || outOfCalls || !failures.isEmpty
             if tries < (trouble ? 3 : 2) {
                 startPart()
-                ui.note("\(focus) is not changed yet, trying again")
+                ui.note("\(focus) is not finished yet, trying again")
                 return .with(turn(for: focus, done: "", again: true))
             }
             settled.insert(focus)
@@ -154,7 +193,7 @@ public actor Toolbox {
         // that was only read may be a reference, unless all files are meant.
         // One that was read before the memory was full may still need its change.
         if interrupted || outOfCalls { sweeping = true }
-        let missed = changed.isEmpty && focus == nil ? [] : named.filter { !changed.contains($0) && !settled.contains($0) && (sweeping || !touched.contains($0)) }
+        let missed = changed.isEmpty && focus == nil ? [] : named.filter { !isFinished($0) && !settled.contains($0) && (sweeping || !touched.contains($0)) }
         let done = trim(log.joined(separator: "\n"), to: missed.isEmpty ? 4_000 : 1_500)
         if let next = missed.first {
             focus = next
@@ -178,6 +217,14 @@ public actor Toolbox {
         ui.note("This is a big task. Continuing with the rest")
         let steps = wantsChange ? "Work in small steps: read one file, finish the change in it, then go to the next file." : "Read only what you need, one file at a time. Change files only if the request asks for it."
         return .with(log.isEmpty ? "[\(steps)]" : "[You already started on this. Done so far, do not do it again:\n\(done)\nNow do only what is still missing. \(steps) If nothing is missing, reply with one short sentence.]")
+    }
+
+    /// A file counts as done when it changed and, for a rename, has no old name left.
+    private func isFinished(_ name: String) -> Bool { rename == nil ? changed.contains(name) : !hasOldName(name) }
+
+    private func hasOldName(_ name: String) -> Bool {
+        guard let rename, let url = try? workspace.resolve(name), let data = try? workspace.data(at: url), let text = try? workspace.text(data, name: name) else { return false }
+        return text.contains(rename.old) && !wholeWord(rename.old, in: text).isEmpty
     }
 
     private func startPart() {
@@ -289,7 +336,12 @@ public actor Toolbox {
                 first = start
                 taken = page(from: start)
             }
+            if start == 1, taken.count < lines.count, let parts = partsNamed(mentioned, in: lines) {
+                partly.insert(url)
+                return trim(parts + "\n[These are the parts of \(name) the request names. Use startLine for others.]", to: room)
+            }
             let last = first + taken.count - 1
+            if first == 1, last == lines.count { partly.remove(url) } else { partly.insert(url) }
             let body = trim(taken.joined(separator: "\n"), to: room)
             if first == 1, last == lines.count { return body }
             let more = last < lines.count ? " Use startLine \(last + 1) for more." : ""
@@ -365,6 +417,12 @@ public actor Toolbox {
                 }
                 throw ToolError("oldText was not found. Copy it exactly from read_file, including indentation. To add new code instead, leave oldText empty; newText then goes to the end of the file.")
             }
+            if let rename, oldText == rename.old, newText == rename.new {
+                var edited = text
+                for range in wholeWord(oldText, in: text).reversed() { edited.replaceSubrange(range, with: newText) }
+                guard edited != text else { throw ToolError("\(name) has no \(oldText) left.") }
+                return try save(windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited, to: url, path: path, before: before, title: "edit \(name)", preview: diff(from: text, to: edited), replaced: text, replacement: edited)
+            }
             guard count == 1 else { throw ToolError("oldText matches \(count) places. Include more lines around it.") }
             let newText = withoutRepeatedEnd(in: text, oldText: oldText, newText: newText)
             if let line = repeatedLine(in: text, oldText: oldText, newText: newText) {
@@ -388,7 +446,10 @@ public actor Toolbox {
             let before = lstat(url.path, &info) == 0 ? try workspace.data(at: url) : nil
             // It also sends both calls at once. A retry may replace the file, in case editing does not work.
             if focus == name, before != nil, tries == 0 { throw ToolError("\(name) exists, so do not write it again. Call edit_file with only the lines that change.") }
-            if let before { try requireSeen(url, before) }
+            if let before {
+                try requireSeen(url, before)
+                guard !partly.contains(url) else { throw ToolError("You have seen only parts of \(name), so replacing it would lose the rest. Call edit_file with only the lines that change. To add code at the end, leave oldText empty.") }
+            }
             let old = try before.map { try workspace.text($0, name: name) } ?? ""
             guard before == nil || old != content else { throw ToolError("\(name) already has this content.") }
             return try save(content, to: url, path: path, before: before, title: "\(before == nil ? "create" : "replace") \(name)", preview: diff(from: old, to: content), replaced: old, replacement: content)
@@ -462,6 +523,7 @@ public actor Toolbox {
         if !changed.contains(name), modes.current == .auto, before != nil, !Git(root: workspace.root).isClean(name) { mixed.insert(name) }
         try workspace.write(data, to: url, replacing: before)
         failures = [:]
+        (rejected[url], warned[url], repeated[url]) = (nil, nil, nil)
         seen[url] = data
         changed.insert(name)
         touched.insert(name)
@@ -515,6 +577,23 @@ func renamed(from old: String, to new: String) -> (String, String)? {
     return (gone.first!, added.first!)
 }
 
+/// The top of a long file and the lines around each name the request mentions.
+/// Nil when it mentions none that is in the file. Very common words do not count.
+func partsNamed(_ names: Set<String>, in lines: [String]) -> String? {
+    var places: [String: [Int]] = [:]
+    for (index, line) in lines.enumerated() {
+        for word in Set(line.matches(of: /[A-Za-z_]\w{2,}/).map { String($0.0) }) where names.contains(word) { places[word, default: []].append(index) }
+    }
+    let found = places.values.filter { $0.count <= 5 }.flatMap { $0 }
+    guard !found.isEmpty else { return nil }
+    var ranges: [ClosedRange<Int>] = [0...min(9, lines.count - 1)]
+    for index in Set(found).sorted().prefix(12) {
+        let next = max(0, index - 4)...min(lines.count - 1, index + 10)
+        if next.lowerBound <= ranges.last!.upperBound + 1 { ranges[ranges.count - 1] = ranges.last!.lowerBound...max(ranges.last!.upperBound, next.upperBound) } else { ranges.append(next) }
+    }
+    return ranges.map { "[lines \($0.lowerBound + 1)-\($0.upperBound + 1) of \(lines.count)]\n" + lines[$0].joined(separator: "\n") }.joined(separator: "\n")
+}
+
 /// The one place in the file that matches when spaces and line breaks are ignored.
 func sameExceptSpacing(_ wanted: String, in text: String) -> String? {
     let wanted = wanted.filter { !$0.isWhitespace }
@@ -566,10 +645,9 @@ func repeatedDefinitions(in old: String, replaced: String, replacement: String) 
     return definitions(in: replacement).filter { staying.contains(key($0)) }.map(\.name)
 }
 
-/// The project files a request names: by path, by name, or as a numbered range
-/// such as "part1.py to part10.py".
-func namedFiles(in request: String, files: [String]) -> [String] {
-    var words = Set(request.matches(of: /[\w.\/\-]+/).map { String($0.0).trimmingCharacters(in: CharacterSet(charactersIn: "./")) })
+/// The names a numbered range such as "part1.py to part10.py" stands for.
+func numberedNames(in request: String) -> Set<String> {
+    var words: Set<String> = []
     // "Rename step1.py to step4.py" is not a range.
     let moves = request.contains(/\b(?:renam|mov|cop|convert)/.ignoresCase())
     for range in moves ? [] : request.matches(of: /\b([A-Za-z_][\w.\/]{0,80}?)(\d{1,4})(\.\w{1,8})?\s{0,3}(?:to|through|until|-|–)\s{0,3}([\w.\/]{0,80}?)(\d{1,4})(\.\w{1,8})/) {
@@ -579,6 +657,30 @@ func namedFiles(in request: String, files: [String]) -> [String] {
             words.insert("\(range.1)" + String(repeating: "0", count: max(0, range.2.count - "\(number)".count)) + "\(number)\(range.6)")
         }
     }
+    return words
+}
+
+/// Whether nothing but the rename is asked, so that no judgement is needed.
+func asksOnlyToRename(_ request: String, files: [String]) -> Bool {
+    guard let match = request.firstMatch(of: /\brename\s.+?\sto\s+[`'"]?[A-Za-z_]\w*[`'"]?/.ignoresCase()) else { return false }
+    var rest = request.replacingCharacters(in: match.range, with: " ")
+    for file in files { rest = rest.replacing(file, with: " ").replacing((file as NSString).lastPathComponent, with: " ") }
+    let known: Set = ["please", "can", "could", "you", "in", "across", "throughout", "the", "whole", "entire", "this", "my", "project", "codebase", "code", "repo", "everywhere", "all", "every", "file", "files", "including", "where", "it", "is", "called", "used", "and", "its", "uses", "usages", "calls"]
+    return rest.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "_") }.allSatisfy { known.contains(String($0)) }
+}
+
+/// The old and new name when a request asks to rename something in the code.
+func renameAsked(in request: String) -> (old: String, new: String)? {
+    guard !request.contains(/\bhow\b/.ignoresCase()),
+          let match = request.firstMatch(of: /\brename\s+(?:the\s+)?(?:(?:function|method|class|struct|enum|type|variable|constant|field|parameter)\s+)?[`'"]?([A-Za-z_]\w*)(?:\(\))?[`'"]?\s+to\s+[`'"]?([A-Za-z_]\w*)(?!\w|\.\w)/.ignoresCase()),
+          match.1 != match.2 else { return nil }
+    return (String(match.1), String(match.2))
+}
+
+/// The project files a request names: by path, by name, or as a numbered range
+/// such as "part1.py to part10.py".
+func namedFiles(in request: String, files: [String]) -> [String] {
+    let words = Set(request.matches(of: /[\w.\/\-]+/).map { String($0.0).trimmingCharacters(in: CharacterSet(charactersIn: "./")) }).union(numberedNames(in: request))
     let count = Dictionary(files.map { (($0 as NSString).lastPathComponent, 1) }, uniquingKeysWith: +)
     let found = files.filter { file in
         let name = (file as NSString).lastPathComponent

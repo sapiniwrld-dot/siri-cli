@@ -57,11 +57,11 @@ public actor Agent {
         var before = session.transcript, message = prompt + (start.map { "\n\n" + $0 } ?? "")
         let usesTools = await needsTools(prompt)
         for part in 0... {
-            var full: LanguageModelError?
+            var full: (any Error)?
             do {
                 try await stream(message, usesTools: usesTools, onText: onText)
-            } catch let error as LanguageModelError {
-                guard case .contextSizeExceeded = error else { throw error }
+            } catch {
+                guard isOutOfRoom(error) else { throw error }
                 full = error
             }
             switch await resume(full != nil) {
@@ -171,10 +171,19 @@ public actor Agent {
     }
 }
 
+/// Whether the model ran out of memory. While it writes, the framework throws the
+/// documented error. When a prompt or a tool result alone is too big, it throws an
+/// internal type, which can only be told by its text.
+func isOutOfRoom(_ error: any Error) -> Bool {
+    if let error = error as? LanguageModelError { if case .contextSizeExceeded = error { return true }; return false }
+    guard String(describing: type(of: error)) == "GenerativeError" else { return false }
+    return String(reflecting: error).contains(/tokens, but the maximum allowed is|token context window/)
+}
+
 public func explain(_ error: any Error) -> String {
+    if isOutOfRoom(error) { return "This step was too big for the model's memory. Your files and this chat are fine, and you can keep going: ask for one file or one function at a time." }
     if let error = error as? LanguageModelError {
         switch error {
-        case .contextSizeExceeded: return "This step was too big for the model's memory. Your files and this chat are fine, and you can keep going: ask for one file or one function at a time."
         case .guardrailViolation: return "Apple's safety filter blocked this request or reply."
         case .refusal: return "The model declined this request."
         case .rateLimited: return "The model is busy. Try again shortly."
