@@ -183,3 +183,12 @@ private func shelf(_ box: Sandbox) throws -> AppShelf {
 @Test func aVagueWishGetsAnAnswer() {
     #expect(TrackerChange(wish: "i would say just soemthing quick and easy to access", plan: jobs).notes.first?.contains("open my job tracker") == true)
 }
+
+// Status boxes. This uses the page in WebKit, as `siri --check-page` does.
+
+@Test(arguments: [FieldKind.money, .number, .note]) @MainActor func aStatusBoxCountsAndAddsUp(kind: FieldKind) async throws {
+    var plan = jobs
+    plan.fields.append(.init(name: "Salary", kind: kind, choices: []))
+    let problems = await PageChecker.check(page(for: .tracker(plan), id: "boxes", currency: "USD"), isApp: true)
+    #expect(problems == [])
+}

@@ -47,8 +47,9 @@ What was added that day:
 - A page that fails its check is not saved. Model answers for apps have a time limit (`limited`).
 
 **Next, in this order**
-1. **Regression check before installing.** The truth filter and the reply flow touch every chat, and `siri-eval` was not run after them. Run the whole evaluation once and compare with the scores in step 0, then `SIRI_EVAL_ONLY=build` (six ideas with follow-ups; not run with this version either). Then install.
-2. Trackers with a choice field and a money field show sums in the status boxes ("Applied $0.00"). For jobs the number of entries is meant; for expenses the sum per category. Show both, such as "2 · $0.00". See `draw()` in `AppPlan.swift`.
+1. **Regression check before installing: started, not decided.** One whole run of `81d5f0b` on 2027-01-01, marked INVALID because the Mac slept for 30 s: coding 7/10, languages 6/7 (C ran into the time limit), no-change 7/8, test loop 1/5, several 3/5, talk 21/24, big 10/10, wide 4/4, data 7/8, guide 3/3 with and 1/3 without, review 4/10 bugs and 9/9 good changes left alone, direct 8/12, long chat 8/8, plugins 9/10 with and 5/10 without, memory 25/26. Only the test loop looks worse than before (about 3/5). One run can not tell chance from a real loss, so compare it with `9ce3f59` in alternating runs, and install only if it is not worse.
+   `SIRI_EVAL_ONLY=build`, a separate valid run: 10 of 12. Both failures are the memory card game. In the whole run it was also 10 of 12, but one of those passes only said "I could not do this part" (marking a to-do as important); `siri-eval` counts that as a pass.
+2. Fixed 2027-01-01: status boxes show the count and the sum, such as "2 · $14.00", when there is a money field. The page check tests it on every tracker. 230 unit tests pass. `Scripts/accept.py` had not finished with this change when it was committed; run it before installing.
 3. The real default browser was never opened by a test, only the stand-in. Try it once by hand.
 4. "Learn any coding language", asked for by the user. The model can not be trained. Plan: measure languages with `siri-eval` ("languages"), then short notes per language, like the plugins, and the real compiler or parser as the check.
 5. Calculators: test that results are right, not only that buttons respond.

@@ -173,7 +173,7 @@ private func colors(_ accent: Accent, _ background: Backdrop) -> String {
     case .light: ":root{color-scheme:light;\(light)}"
     case .dark: ":root{color-scheme:dark;\(dark)}"
     }
-    return "<style>\(rules)button{color:var(--on)}button.plain{background:var(--soft);color:var(--text)}button.danger{background:none;color:var(--red)}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}.tile{background:var(--card);border-radius:18px;padding:16px 20px;box-shadow:0 2px 12px rgba(0,0,0,.06)}.tile b{display:block;font-size:30px;letter-spacing:-.02em}.tile span{color:var(--muted);font-size:14px}.scroll{overflow-x:auto}td select{padding:6px 10px;font-size:15px}td:last-child{white-space:nowrap;text-align:right}header{display:block}[hidden]{display:none!important}label.check{display:flex;align-items:center;gap:10px;flex:0 1 auto;padding:10px 0}textarea{min-height:46px}.done{opacity:.55}</style>"
+    return "<style>\(rules)button{color:var(--on)}button.plain{background:var(--soft);color:var(--text)}button.danger{background:none;color:var(--red)}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}.tile{background:var(--card);border-radius:18px;padding:16px 20px;box-shadow:0 2px 12px rgba(0,0,0,.06)}.tile b{display:block;font-size:30px;letter-spacing:-.02em}.tile.both b{font-size:22px;line-height:36px}.tile span{color:var(--muted);font-size:14px}.scroll{overflow-x:auto}td select{padding:6px 10px;font-size:15px}td:last-child{white-space:nowrap;text-align:right}header{display:block}[hidden]{display:none!important}label.check{display:flex;align-items:center;gap:10px;flex:0 1 auto;padding:10px 0}textarea{min-height:46px}.done{opacity:.55}</style>"
 }
 
 private let trackerBody = #"""
@@ -232,7 +232,7 @@ if (status) {
 $('search').oninput = $('filter').onchange = draw;
 
 function save() { localStorage.setItem(store, JSON.stringify(entries)); draw(); }
-function tile(value, text) { const box = make('div', null, { className: 'tile' }); box.append(make('b', value), make('span', text)); $('tiles').append(box); }
+function tile(value, text, both) { const box = make('div', null, { className: both ? 'tile both' : 'tile' }); box.append(make('b', value), make('span', text)); $('tiles').append(box); }
 function show(field, entry) {
   const value = entry[field.name], cell = make('td');
   if (field.kind === 'choice') {
@@ -259,7 +259,8 @@ function draw() {
   for (const sum of sums) { const total = entries.reduce((all, e) => all + (Number(e[sum.name]) || 0), 0); tile(sum.kind === 'money' ? money(total) : total.toLocaleString(), 'total ' + sum.name.toLowerCase()); }
   if (status) for (const choice of status.choices) {
     const same = entries.filter(e => e[status.name] === choice), sum = sums.find(s => s.kind === 'money');
-    tile(sum ? money(same.reduce((all, e) => all + (Number(e[sum.name]) || 0), 0)) : same.length, choice);
+    // Jobs are counted and expenses are added up, so both are shown.
+    tile(sum ? same.length + ' · ' + money(same.reduce((all, e) => all + (Number(e[sum.name]) || 0), 0)) : same.length, choice, !!sum);
   }
   const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
   const found = entries.filter(e => (!$('filter').value || e[status.name] === $('filter').value) && words.every(w => fields.some(f => String(e[f.name] ?? '').toLowerCase().includes(w))));

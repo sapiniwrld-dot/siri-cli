@@ -120,6 +120,9 @@ if (step === 'use') {
     filter.value = plan.fields[choice].choices[1]; fire(filter); await wait(30);
     expect(rows().length === 1 && row('Quokka two'), 'The filter shows the wrong entries.');
     filter.value = ''; fire(filter); await wait(30);
+    // One entry has the first choice, one the second. Each box counts its own, and adds up its money.
+    const boxes = [...document.querySelectorAll('#tiles .tile')].slice(-plan.fields[choice].choices.length), money = plan.fields.some(f => f.kind === 'money');
+    expect(boxes.slice(0, 2).every(b => { const text = b.querySelector('b').textContent; return /^1(?!\\d)/.test(text) && (!money || / · .*7/.test(text)); }), 'The box for a choice does not show how many entries it has' + (money ? ' and their sum.' : '.'));
   }
   const edit = button(row('Zebra one'), 'Edit');
   expect(edit, 'An entry has no Edit button.');
