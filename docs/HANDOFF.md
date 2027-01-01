@@ -13,7 +13,7 @@
 >
 > Rules: tests first for tools, path checks and approvals. Never weaken the safety rules in `docs/design.md`; a "no" from the user always stops the work. Retries need a limit. Run one `siri-eval` at a time and build nothing while it runs. Do not trust the model when it says it is done; the app must check. Report real scores, including bad ones. The repository is public: check for private data, then commit, push to `origin/main` and update this file after each step. Use short answers and simple words.
 
-## Idea to app (2027-01-01, works for trackers, not installed)
+## Idea to app (2027-01-01, works for trackers)
 
 **Why.** The user typed "can we develop a serverless job tracker dashboard", "make it apple coded", "go ahead and write it for me it is just a severless job tracker that opens the website" and "let's go ahead and run it now". The installed version (`9ce3f59`) read `README.md` up to 28 times, built nothing, and said "The requested file has been rewritten" although no file had changed.
 
@@ -35,7 +35,7 @@
 | Stricter check, separate app and website instructions | 2 of 12 (only the website) |
 | Ready-made code with a plan | stopped early by the user: of the first 6, 4 passed |
 
-**State at the end of 2027-01-01.** 229 unit tests pass and the release build works. Committed and pushed, **not installed**: `~/.local/bin/siri` is still `9ce3f59`.
+**State on 2027-01-01 after regression checks.** 230 unit tests pass. The release at `f6cd1ab` passed both acceptance scripts and is installed in `~/.local/bin/siri`.
 
 The user's conversation passes in the real terminal app (`python3 Scripts/accept.py .build/release/siri`): a refusal saves nothing, approval saves one page, it opens by itself, the follow-ups work, "run it now" and, after a restart, "open my job tracker" open it, and an ordinary question leaves the app alone. In that test a small program stands in for the browser (`SIRI_BROWSER`). `node Scripts/accept-browser.mjs` then uses the saved page in real Chrome with a profile of its own: two jobs are still there after Chrome was closed, and after the app was changed (rename and a new field).
 
@@ -47,9 +47,11 @@ What was added that day:
 - A page that fails its check is not saved. Model answers for apps have a time limit (`limited`).
 
 **Next, in this order**
-1. **Regression check before installing: started, not decided.** One whole run of `81d5f0b` on 2027-01-01, marked INVALID because the Mac slept for 30 s: coding 7/10, languages 6/7 (C ran into the time limit), no-change 7/8, test loop 1/5, several 3/5, talk 21/24, big 10/10, wide 4/4, data 7/8, guide 3/3 with and 1/3 without, review 4/10 bugs and 9/9 good changes left alone, direct 8/12, long chat 8/8, plugins 9/10 with and 5/10 without, memory 25/26. Only the test loop looks worse than before (about 3/5). One run can not tell chance from a real loss, so compare it with `9ce3f59` in alternating runs, and install only if it is not worse.
+1. **Regression check before installing: done, no loss found in the compared groups.** Alternating valid runs of `9ce3f59` and `81d5f0b`: test loop 2, 2, 0 vs 1, 0, 3 of 5 (4/15 each); several 5, 4, 3 vs 4, 5, 4 of 5 (12/15 vs 13/15); languages 4, 5, 5 vs 7, 6, 7 of 7 (14/21 vs 20/21). Both test-loop scores are below the earlier about 3/5. Release `f6cd1ab` passed `swift test` (230 tests), `Scripts/accept.py` and `Scripts/accept-browser.mjs`, and was installed.
+
+   Earlier results: One whole run of `81d5f0b` on 2027-01-01, marked INVALID because the Mac slept for 30 s: coding 7/10, languages 6/7 (C ran into the time limit), no-change 7/8, test loop 1/5, several 3/5, talk 21/24, big 10/10, wide 4/4, data 7/8, guide 3/3 with and 1/3 without, review 4/10 bugs and 9/9 good changes left alone, direct 8/12, long chat 8/8, plugins 9/10 with and 5/10 without, memory 25/26. The test loop looked worse than the earlier about 3/5, prompting the comparison above.
    `SIRI_EVAL_ONLY=build`, a separate valid run: 10 of 12. Both failures are the memory card game. In the whole run it was also 10 of 12, but one of those passes only said "I could not do this part" (marking a to-do as important); `siri-eval` counts that as a pass.
-2. Fixed 2027-01-01: status boxes show the count and the sum, such as "2 · $14.00", when there is a money field. The page check tests it on every tracker. 230 unit tests pass. `Scripts/accept.py` had not finished with this change when it was committed; run it before installing.
+2. Fixed 2027-01-01: status boxes show the count and the sum, such as "2 · $14.00", when there is a money field. The page check tests it on every tracker. 230 unit tests pass. `Scripts/accept.py` and `Scripts/accept-browser.mjs` passed on the release build; installed.
 3. The real default browser was never opened by a test, only the stand-in. Try it once by hand.
 4. "Learn any coding language", asked for by the user. The model can not be trained. Plan: measure languages with `siri-eval` ("languages"), then short notes per language, like the plugins, and the real compiler or parser as the check.
 5. Calculators: test that results are right, not only that buttons respond.
