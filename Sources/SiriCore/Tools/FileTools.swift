@@ -31,6 +31,17 @@ struct Search: Tool {
     func call(arguments: Arguments) async -> String { await toolbox.search(arguments.text) }
 }
 
+struct QueryData: Tool {
+    let toolbox: Toolbox
+    let name = "query_data"
+    let description = "Ask a CSV, JSON or SQLite file a question with SQL. Use it for every count, sum, average or filter over data."
+    @Generable struct Arguments {
+        var path: String
+        @Guide(description: "One SQLite SELECT. A CSV or JSON file is the table data. Omit to see the tables and columns first") var sql: String?
+    }
+    func call(arguments: Arguments) async -> String { await toolbox.queryData(arguments.path, sql: arguments.sql) }
+}
+
 struct EditFile: Tool {
     let toolbox: Toolbox
     let name = "edit_file"
@@ -60,6 +71,6 @@ struct WriteFile: Tool {
 
 extension Toolbox {
     nonisolated public var tools: [any Tool] {
-        [ListFiles(toolbox: self), ReadFile(toolbox: self), Search(toolbox: self), EditFile(toolbox: self), WriteFile(toolbox: self), RunCommand(toolbox: self), OpenApp(toolbox: self)]
+        [ListFiles(toolbox: self), ReadFile(toolbox: self), Search(toolbox: self), QueryData(toolbox: self), EditFile(toolbox: self), WriteFile(toolbox: self), RunCommand(toolbox: self), OpenApp(toolbox: self)]
     }
 }

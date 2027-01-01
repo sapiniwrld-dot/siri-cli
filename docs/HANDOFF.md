@@ -33,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next, from item 7.** All 157 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next: changing data (item 7), then item 8.** All 169 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -81,7 +81,11 @@ Version 3 so far:
       - The first start encrypts old plain files. Until that is done the key is called `key.new`, so an interrupted start goes on. `key.lock` keeps two starts from making two keys. Later, plain files are refused.
       - Tried with the real app in a temporary home folder: old files converted, resume, broken key, restored key, changed chat.
       - Not covered: settings (they hold the chosen test commands) and plugins are plain; putting back an older copy of the same chat is not noticed.
-   7. SQL and data, asked for by the user on 2026-12-31. Proposal: one `query_data` tool that runs SQL on `.sqlite`, CSV and JSON files inside the project with the SQLite that comes with macOS. Reading only at first: open read-only, refuse `ATTACH` and loading extensions, same path checks as the file tools, limits on time, rows and characters. Changing a database needs approval each time and a way to undo. The database does the arithmetic, not the model. Write the tests first and add data cases to `siri-eval`; check that one more tool does not make the others worse. Online databases need passwords and internet access, so ask the user first.
+   7. Reading done 2027-01-01: `query_data` runs one SELECT on SQLite, CSV, TSV and JSON files inside the project (`DataQuery.swift`). Databases are opened read-only, and SQLite's authorizer refuses everything except reading. Limits: 5 seconds, 50 rows, 200 characters per cell.
+      - `SIRI_EVAL_ONLY=data`: 2 of 8 at first, then 8, 7 and 8 of 8. The model wrote good SQL with wrong names and then guessed a number. So the app accepts any table name for a file with one table, adds a forgotten FROM, says which table has a missing column and how to join it, and shows only the top of a long CSV when a question is asked.
+      - One more tool does not hurt the rest, in alternating runs: coding 20 of 24 with it and 19 of 24 without, "several" 13 of 15 and 11 of 15. "big" 10 of 10, "wide" 3 of 4.
+      - Still open: changing a database (approval each time, and a way to undo). Online databases need passwords and internet access, so ask the user first.
+      - Several helpers at once do not make the on-device model faster, measured 2027-01-01: 4 requests took 16.4 s one by one and 15.8 s together. Helpers could still save room in the chat, not time.
    8. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
    9. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
 

@@ -107,6 +107,7 @@ Changes and commands ask for approval in the editor, following the same modes. T
 ## Privacy and safety
 
 - The model runs on your Mac. There is no account, usage charge or daily limit.
+- Questions about CSV, JSON and SQLite files in the project are answered with SQL, so the database does the arithmetic. This can only read, never change, the data.
 - File tools work only inside the folder you start in, and skip likely secrets such as `.env` and private keys.
 - In Manual mode every command and file change needs your `y`. The table above shows what the other modes allow. Pushing, opening apps and adding plugins always ask.
 - An approved command runs with your full user permissions. It is not limited to the folder, it can use the network, and `/undo` cannot reverse it.

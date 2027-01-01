@@ -319,11 +319,20 @@ public actor Toolbox {
                 return "Not read: no room left. First finish the changes in the files you already read. Then stop; the app continues with \(name)."
             }
             ui.note("Reading \(name)")
+            if DataQuery.isDatabase(url) { return "\(name) is a database. Ask it with query_data. Its tables:\n" + (try DataQuery(url, name: name).overview()) }
             let data = try workspace.data(at: url)
             let text = try workspace.text(data, name: name).replacingOccurrences(of: "\r\n", with: "\n")
             seen[url] = data
             touched.insert(name)
             if text.isEmpty { return "[\(name) is empty]" }
+            // Given all rows, the model adds them up in its head, and wrongly.
+            if !wantsChange, !mentioned.isEmpty, startLine == nil, ["csv", "tsv"].contains(url.pathExtension.lowercased()) {
+                let top = text.split(separator: "\n", maxSplits: 6)
+                if top.count == 7, text.count > 1_000 {
+                    partly.insert(url)
+                    return trim(top.prefix(6).joined(separator: "\n"), to: 1_000) + "\n[more rows not shown. To count, add up or find rows, call query_data.]"
+                }
+            }
             var lines = text.components(separatedBy: "\n")
             if lines.last == "" { lines.removeLast() }
             let start = max(1, startLine ?? 1)
@@ -378,6 +387,31 @@ public actor Toolbox {
             }
             let note = complete ? "" : "\n[search is incomplete: too many files]"
             return (matches.isEmpty ? "No matches." : trim(matches.joined(separator: "\n"))) + note
+        }
+    }
+
+    /// The model sometimes gives a table's name in place of the file. That is clear
+    /// when only one database has such a table.
+    private func dataFile(_ path: String) throws -> URL {
+        let url = try workspace.resolve(path)
+        guard !path.contains("/"), !FileManager.default.fileExists(atPath: url.path) else { return url }
+        let found = try workspace.files(under: workspace.resolve(".")).paths.filter { DataQuery.isDatabase($0) }.prefix(20).filter {
+            (try? DataQuery($0, name: "").tables())?.contains { $0.lowercased() == path.lowercased() } == true
+        }
+        return found.count == 1 ? found[0] : url
+    }
+
+    func queryData(_ path: String, sql: String?) -> String {
+        attempt {
+            let url = try dataFile(path), name = workspace.relative(url), sql = sql?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard isNew("query:\(name):\(sql)") else { return "You already asked this; the result is above. Use it to answer." }
+            ui.note(sql.isEmpty ? "Looking at the data in \(name)" : "Asking \(name): \(sql.prefix(200))")
+            let data = try DataQuery(url, name: name)
+            guard !sql.isEmpty else { return try data.overview() }
+            do { return try data.answer(sql) } catch let error as ToolError {
+                // Most mistakes are wrong names, so the right ones follow.
+                throw error.description.contains("no such") ? ToolError("\(error). \(data.joinHint(for: error.description, sql: sql).map { $0 + ". " } ?? "")The right names are: \(try data.overview(rows: 0)). Correct the SQL and call query_data again. Do not guess the answer.") : error
+            }
         }
     }
 

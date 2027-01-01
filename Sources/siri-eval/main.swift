@@ -427,6 +427,46 @@ if only.map({ "wide".contains($0) || $0.hasPrefix("wide") }) ?? true {
     }
     print("wide \(right)/\(ran)")
 }
+// Questions about data. The answers need arithmetic over many rows.
+if only.map({ "data".contains($0) }) ?? true {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let cities = ["Paris", "Oslo", "Rome", "Lima"]
+    struct Sale { var id: Int, city: String, amount: Int, month: Int }
+    let sales: [Sale] = (1...400).map { n in Sale(id: n, city: cities[n * 7 % 4], amount: n * 37 % 101, month: n % 12 + 1) }
+    let saleLines: [String] = sales.map { "\($0.id),\($0.city),\($0.amount),\($0.month)" }
+    let userLines: [String] = (1...60).map { n in "{\"name\": \"user\(n)\", \"age\": \(n * 13 % 50 + 18), \"active\": \(n % 3 == 0)}" }
+    try Data(("id,city,amount,month\n" + saleLines.joined(separator: "\n")).utf8).write(to: folder.appendingPathComponent("sales.csv"))
+    try Data(("[" + userLines.joined(separator: ",") + "]").utf8).write(to: folder.appendingPathComponent("users.json"))
+    guard try passesShell("/usr/bin/sqlite3 shop.db \"CREATE TABLE customers(id INTEGER, name TEXT); CREATE TABLE orders(id INTEGER, customer_id INTEGER, total INTEGER); INSERT INTO customers VALUES (1,'Ann'),(2,'Bo'),(3,'Cy'); INSERT INTO orders VALUES (1,1,20),(2,2,95),(3,1,40),(4,3,15),(5,1,5);\"", in: folder) else { print("no test database"); exit(1) }
+    func sum(_ city: String) -> Int { sales.filter { $0.city == city }.map(\.amount).reduce(0, +) }
+    let adults = (1...60).filter { $0 * 13 % 50 + 18 > 40 }.count
+    let questions: [(ask: String, answer: String)] = [
+        ("What is the total amount in sales.csv?", "\(sales.map(\.amount).reduce(0, +))"),
+        ("How many sales in sales.csv are from Oslo?", "\(sales.filter { $0.city == "Oslo" }.count)"),
+        ("What is the sum of the amounts for Rome in sales.csv?", "\(sum("Rome"))"),
+        ("Which city has the highest total amount in sales.csv?", cities.max { sum($0) < sum($1) }!),
+        ("How many users in users.json are older than 40?", "\(adults)"),
+        ("Which tables are in shop.db?", "orders"),
+        ("Which customer in shop.db spent the most in total, by name?", "Bo"),
+        ("How many orders did Ann make, according to shop.db?", "3"),
+    ]
+    var right = 0
+    for question in questions {
+        let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(live: trace), launch: noteOpening)
+        let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
+        let reply = Mutex(""), begun = Date.now
+        await toolbox.beginRequest(question.ask)
+        do { try await agent.send(question.ask, resume: { await toolbox.resume(interrupted: $0) }) { text in reply.withLock { $0 += text } } } catch { reply.withLock { $0 += " ERROR \(error)" } }
+        if trace { print(lastTurn(of: await agent.transcript)) }
+        let said = reply.withLock { $0 }.replacing(",", with: "")
+        let ok = try said.contains(Regex("\\b\(question.answer)\\b"))
+        if ok { right += 1 }
+        print(String(format: "%4.1fs ", Date.now.timeIntervalSince(begun)) + "\(ok ? "pass" : "FAIL")  data: \(question.ask)\(ok ? "" : " (\(question.answer))") <- \(said.replacing("\n", with: " ").prefix(160))")
+    }
+    print("data \(right)/\(questions.count)")
+}
 // Rules from a project's AGENTS.md, each tried with and without the file.
 if only.map({ "guide".contains($0) }) ?? true {
     let guides: [(rules: String, files: [String: String], prompt: String, check: String)] = [
