@@ -33,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next.** All 124 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next.** All 131 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -65,11 +65,12 @@ Version 3 so far:
    1. Add an evaluation for a big request that is not the same change in many files, and make it work.
    2. Done 2026-12-31: C measured.
    3. Done 2026-12-31: installed to `~/.local/bin/siri`; approving and rejecting a change through `--acp` works with the installed copy.
-   4. After a rename, name the files that still use the old name.
+   4. Done 2026-12-31: edits that used to fail. No overall gain: in alternating runs "several" gave 21 of 30 against 22 of 30 before, and the test loop 8 of 15 against 9 of 15. Kept because the rename across two files went from 0 to 2 of 4, and because a deleted function no longer goes unnoticed. An empty `oldText` adds to the end of the file; refused, the model replaced the whole file. `lostDefinitions` also notices a lost function when a new one starts with the same line. An edit sent twice is reported as done. When the model looks for a renamed name in a file that only uses it, the error holds the exact edit as one block. Tried and dropped: listing every line that shares a name with the wrong `oldText` (7 of 15). Still open: files that use the old name but that the model never tries to edit.
    5. `AGENTS.md` support and `/review`, see `docs/design-v4.md`. It also lists ideas from Agent S.
    6. Encryption, asked for by the user on 2026-12-31. Today chats and memories are plain text that only the user can read, and they hold file text the model read. Encrypt them with AES-GCM from CryptoKit, which also shows when a file was changed, and keep the key in the Keychain. Decide before building: what happens to old plain files, what happens when the key is gone (say so, never delete), and whether the Keychain asks again after each unsigned build. It does not protect against a program that already runs as the user.
-   7. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
-   8. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
+   7. SQL and data, asked for by the user on 2026-12-31. Proposal: one `query_data` tool that runs SQL on `.sqlite`, CSV and JSON files inside the project with the SQLite that comes with macOS. Reading only at first: open read-only, refuse `ATTACH` and loading extensions, same path checks as the file tools, limits on time, rows and characters. Changing a database needs approval each time and a way to undo. The database does the arithmetic, not the model. Write the tests first and add data cases to `siri-eval`; check that one more tool does not make the others worse. Online databases need passwords and internet access, so ask the user first.
+   8. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
+   9. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
 
 1. Done 2026-12-30. Long chats went from 3 to 4 of 8 to 8 of 8 in three runs.
 2. Done 2026-12-30. Five test-loop cases in `siri-eval`: 1 of 5 before, 3 and 4 of 5 after. Still weak: a bug in an imported file, and code that looks right to the model.
@@ -91,6 +92,9 @@ Only the user can check: the look in a real Terminal window, the sound of `/voic
 
 - A rule such as "if the tests still fail, say so" made the model announce failing tests every time. `talkFacts` adds that sentence only when the app knows that they fail. The first checks scored this 21 of 24, so read the replies, not only the score.
 - Asked to add a function, the model often replaced the existing ones with it, in every mode. `lostDefinitions` sends such a change back once with the full text to use, then asks the user even in Auto. It is off when the user's own words ask to remove something (`asksToRemove`).
+- Do not finish the model's work for it when a later step depends on it. Asked to add a function, the model often sends only the new one. When the app joined it with the old code by itself, the next step, fixing failing tests, fell to 2 of 15 against 7 of 15 in alternating runs: the model had never written the old code out and then searched in circles. Sending the change back is slower and works better.
+- Handing the model the changed files and their imports together with the failing tests did not help either: 4 of 15.
+- A drop in one run may be chance or real. Compare both versions in turn, at least three runs each, before deciding. Copy each `siri-eval` build to its own file first, and check that the build succeeded.
 - The model copies text from an error message well. Errors that contain the exact text to send work better than advice.
 - The duplicate check rejected correct edits 13 times in a row. `withoutRepeatedEnd` now trims lines that already follow the edit.
 - After the same error three times without a change, the request ends. Left alone, the model repeats the call until the limit.

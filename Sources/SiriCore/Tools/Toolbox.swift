@@ -333,14 +333,37 @@ public actor Toolbox {
             if windows, text.replacingOccurrences(of: "\n", with: "\r\n") != raw {
                 throw ToolError("\(name) mixes line break styles, so it cannot be edited safely.")
             }
-            guard !oldText.isEmpty else { throw ToolError("oldText is empty.") }
+            if oldText.isEmpty {
+                // What the model sends to add code. Refused, it replaced the whole file instead.
+                let added = newText.trimmingCharacters(in: .newlines)
+                guard added.contains(where: { !$0.isWhitespace }) else { throw ToolError("oldText and newText are empty.") }
+                let existing = Set(definitions(in: text).map(\.name)), twice = definitions(in: added).map(\.name).filter(existing.contains)
+                guard twice.isEmpty else { throw ToolError("\(name) already has \(twice.joined(separator: ", ")). To change it, use its present text as oldText. To add other code, leave it out of newText.") }
+                let kept = text.replacing(/\n+$/, with: "")
+                let edited = (kept.isEmpty ? "" : kept + "\n\n") + added + "\n"
+                return try save(windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited, to: url, path: path, before: before, title: "edit \(name)", preview: diff(from: text, to: edited), replaced: "", replacement: added)
+            }
             guard oldText != newText else { throw ToolError("oldText and newText are the same, so nothing would change. \(name) already contains this text. If something is wrong, newText must be different code.") }
             let count = text.components(separatedBy: oldText).count - 1
             guard count > 0 else {
                 if let exact = sameExceptSpacing(oldText, in: text) {
                     throw ToolError("oldText was not found, because its spaces or line breaks differ. Call edit_file again with exactly this as oldText, and format newText the same way:\n\(exact)")
                 }
-                throw ToolError("oldText was not found. Copy it exactly from read_file, including indentation.")
+                if newText.count >= 6, text.contains(newText) { throw ToolError("\(name) already has this change, so it is done. Go on with what is still missing, or stop.") }
+                if let (old, new) = renamed(from: oldText, to: newText) {
+                    // One block, because the model joins separate lines and loses those between them.
+                    let lines = text.components(separatedBy: "\n"), uses = lines.indices.filter { !wholeWord(old, in: lines[$0]).isEmpty }
+                    if let first = uses.first, let last = uses.last {
+                        let whole = lines[first...last].joined(separator: "\n")
+                        let block = whole.count <= 1_500 ? whole : lines[first]
+                        if text.components(separatedBy: block).count == 2 {
+                            var changed = block
+                            for range in wholeWord(old, in: block).reversed() { changed.replaceSubrange(range, with: new) }
+                            throw ToolError("\(name) does not contain that text, but it uses \(old). Call edit_file on \(name) with exactly this:\noldText:\n\(block)\nnewText:\n\(changed)")
+                        }
+                    }
+                }
+                throw ToolError("oldText was not found. Copy it exactly from read_file, including indentation. To add new code instead, leave oldText empty; newText then goes to the end of the file.")
             }
             guard count == 1 else { throw ToolError("oldText matches \(count) places. Include more lines around it.") }
             let newText = withoutRepeatedEnd(in: text, oldText: oldText, newText: newText)
@@ -479,6 +502,19 @@ func withoutRepeatedEnd(in text: String, oldText: String, newText: String) -> St
     return newText
 }
 
+/// The ranges where a name stands alone, not as part of a longer one.
+func wholeWord(_ name: String, in line: String) -> [Range<String.Index>] {
+    line.matches(of: /[A-Za-z_]\w*/).filter { $0.0 == name }.map(\.range)
+}
+
+/// The old and the new name when a change swaps exactly one name for another.
+func renamed(from old: String, to new: String) -> (String, String)? {
+    func names(_ text: String) -> Set<String> { Set(text.matches(of: /[A-Za-z_]\w*/).map { String($0.0) }) }
+    let gone = names(old).subtracting(names(new)), added = names(new).subtracting(names(old))
+    guard gone.count == 1, added.count == 1 else { return nil }
+    return (gone.first!, added.first!)
+}
+
 /// The one place in the file that matches when spaces and line breaks are ignored.
 func sameExceptSpacing(_ wanted: String, in text: String) -> String? {
     let wanted = wanted.filter { !$0.isWhitespace }
@@ -500,8 +536,16 @@ func trim(_ text: String, to limit: Int = Toolbox.maxOutput) -> String {
 /// Functions and types whose name and first line of code are both gone. A renamed
 /// one keeps its code, so it does not count.
 func lostDefinitions(from old: String, to new: String) -> [String] {
-    let kept = Set(definitions(in: new).map(\.name)), code = Set(new.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
-    return definitions(in: old).filter { !kept.contains($0.name) && ($0.code.isEmpty || !code.contains($0.code)) }.map(\.name)
+    let before = Set(definitions(in: old).map(\.name)), after = definitions(in: new), kept = Set(after.map(\.name))
+    // Each new name can stand for one old function with the same first line.
+    var renamed = after.filter { !before.contains($0.name) }.map(\.code)
+    let lines = Set(new.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
+    return definitions(in: old).filter { item in
+        guard !kept.contains(item.name) else { return false }
+        if let match = renamed.firstIndex(of: item.code) { renamed.remove(at: match); return false }
+        // Code that moved elsewhere, unless a remaining function has the same line.
+        return item.code.isEmpty || !lines.contains(item.code) || after.contains { $0.code == item.code }
+    }.map(\.name)
 }
 
 /// Each function or type with the first line of code after its name.

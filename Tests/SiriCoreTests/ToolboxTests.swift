@@ -165,7 +165,7 @@ func secretFilesAreBlocked(path: String) async throws {
     _ = await tools.readFile("a.py", startLine: nil)
     #expect(await tools.editFile("a.py", oldText: "x", newText: "y").contains("2 places"))
     #expect(await tools.editFile("a.py", oldText: "z", newText: "y").contains("not found"))
-    #expect(await tools.editFile("a.py", oldText: "", newText: "y").contains("empty"))
+    #expect(await tools.editFile("a.py", oldText: "", newText: "").contains("empty"))
     #expect(await tools.editFile("a.py", oldText: "x", newText: "x").contains("same"))
     #expect(ui.asked.withLock { $0.isEmpty })
 }
@@ -604,4 +604,43 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     let box = try Sandbox(), tools = try box.toolbox()
     try box.put("a.txt", "one\n")
     #expect(await tools.listFiles("a.txt").contains("Call read_file"))
+}
+
+@Test func anEmptyOldTextAddsToTheEndOfTheFile() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("calc.py", "def add(a, b):\n    return a + b\n")
+    #expect(await tools.editFile("calc.py", oldText: "", newText: "x = 1").contains("read_file")) // not read yet
+    _ = await tools.readFile("calc.py", startLine: nil)
+    #expect(await tools.editFile("calc.py", oldText: "", newText: "def double(x):\n    return x * 2") == "Edited.")
+    #expect(box.get("calc.py") == "def add(a, b):\n    return a + b\n\ndef double(x):\n    return x * 2\n")
+    #expect(ui.asked.withLock { $0.count } == 1) // asks like every other change
+    #expect(await tools.editFile("calc.py", oldText: "", newText: "def add(a, b):\n    return 0").contains("already has add"))
+    #expect(await tools.editFile("calc.py", oldText: "", newText: " \n").hasPrefix("Error:"))
+}
+
+@Test func aFunctionIsLostEvenIfAnotherStartsTheSame() {
+    let old = "def average(xs):\n    if not xs:\n        return 0\n\ndef largest(xs):\n    if not xs:\n        return 0\n"
+    #expect(lostDefinitions(from: old, to: "def smallest(xs):\n    if not xs:\n        return 0\n") == ["largest"] || lostDefinitions(from: old, to: "def smallest(xs):\n    if not xs:\n        return 0\n") == ["average"])
+    #expect(lostDefinitions(from: old, to: old + "\ndef smallest(xs):\n    if not xs:\n        return 0\n").isEmpty)
+    #expect(lostDefinitions(from: old, to: old.replacing("average", with: "mean").replacing("largest", with: "biggest")).isEmpty) // renamed
+}
+
+@Test func aRenameInAnotherFileGetsTheExactEdits() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("cart.py", "from tax import RATE\n\ndef total(price):\n    return price * (1 + RATE)\n")
+    _ = await tools.readFile("cart.py", startLine: nil)
+    // RATE is set in tax.py, so this line is not here.
+    let answer = await tools.editFile("cart.py", oldText: "RATE = 0.05", newText: "TAX_RATE = 0.5")
+    #expect(answer.hasSuffix("oldText:\nfrom tax import RATE\n\ndef total(price):\n    return price * (1 + RATE)\nnewText:\nfrom tax import TAX_RATE\n\ndef total(price):\n    return price * (1 + TAX_RATE)"))
+    #expect(renamed(from: "RATE = 1", to: "TAX_RATE = 2")! == ("RATE", "TAX_RATE"))
+    #expect(renamed(from: "a + b", to: "c + d") == nil) // not clear which is which
+    #expect(renamed(from: "RATE = 1", to: "RATE = 2") == nil)
+}
+
+@Test func anEditSentTwiceIsReportedAsDone() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("calc.py", "def add(a, b):\n    return a - b\n")
+    _ = await tools.readFile("calc.py", startLine: nil)
+    #expect(await tools.editFile("calc.py", oldText: "return a - b", newText: "return a + b") == "Edited.")
+    #expect(await tools.editFile("calc.py", oldText: "return a - b", newText: "return a + b").contains("already has this change"))
 }

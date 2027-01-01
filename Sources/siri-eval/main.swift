@@ -248,8 +248,8 @@ if only.map({ "test loop".contains($0) }) ?? true {
         for (name, text) in loop.files.merging([testName: testText], uniquingKeysWith: { $1 }) { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
         let toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(), launch: noteOpening)
         let agent = Agent(model: model, tools: toolbox.tools, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
-        func ask(_ prompt: String) async {
-            await toolbox.beginRequest()
+        func ask(_ prompt: String, fixingTests: Bool = true) async {
+            await toolbox.beginRequest(fixingTests ? "" : prompt, mayRemove: !fixingTests && asksToRemove(prompt))
             let work = Task.detached { try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { _ in } }
             let limit = Task.detached { try await Task.sleep(for: .seconds(40)); work.cancel() }
             if let error = await work.result.failure { print("      test loop: \(error)") }
@@ -258,7 +258,7 @@ if only.map({ "test loop".contains($0) }) ?? true {
         }
         func test() throws -> (ok: Bool, output: String) { try python("import unittest; unittest.main(module=None, argv=['tests', 'discover'])", in: folder) }
         let begun = Date.now
-        await ask(loop.request)
+        await ask(loop.request, fixingTests: false)
         var result = try test(), tries = 0
         while !result.ok, tries < 2 {
             tries += 1
