@@ -33,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next: changing data (item 7), then item 8.** All 169 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next: changing data (item 7), then item 8.** All 184 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -86,6 +86,9 @@ Version 3 so far:
       - One more tool does not hurt the rest, in alternating runs: coding 20 of 24 with it and 19 of 24 without, "several" 13 of 15 and 11 of 15. "big" 10 of 10, "wide" 3 of 4.
       - Still open: changing a database (approval each time, and a way to undo). Online databases need passwords and internet access, so ask the user first.
       - Several helpers at once do not make the on-device model faster, measured 2027-01-01: 4 requests took 16.4 s one by one and 15.8 s together. Helpers could still save room in the chat, not time.
+      - Code review of `7341b8f..156cba2` on 2027-01-01: 17 findings, all real, all fixed (`ReviewFixTests.swift`). Worth remembering: a rename needs two clear names (`notNames`, and the request must end or go on after the new name); `immutable=1` ignores a leftover `-journal` file and then returned half-written data; `runShell` keeps only the two ends of long output, so use `Git.runWhole` when all of it matters.
+      - After the fixes, against the version before, in alternating runs: coding 15 of 16 and 13 of 16, "several" 8 of 10 and 9 of 10, data 20 of 24 and 23 of 24. "big" 10 of 10, "wide" 3 of 4, `/review` 4 of 10 bugs with no false alarm in 9.
+      - **Next for data:** in the failed data traces that were compared, both versions got the same results from the database, but the model sometimes copies a number wrongly (20018 became 200, 100 became 1) or picks the wrong row. The app should show the database's own result, or check the reply against it.
    8. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
    9. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
 

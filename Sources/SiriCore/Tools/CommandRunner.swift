@@ -5,11 +5,14 @@ struct CommandResult {
     enum End: Equatable { case exited(Int32), signalled(Int32), timedOut, cancelled }
     var output: String
     var end: End
+    /// Whether the middle of the output was left out.
+    var cut = false
 }
 
 /// Runs a shell command in its own process group, so that a timeout or
-/// Ctrl-C stops the command and what it started.
-func runShell(_ command: String, in folder: String, timeout: TimeInterval, profile: String? = nil) throws -> CommandResult {
+/// Ctrl-C stops the command and what it started. Keeps the first and the last
+/// `keep` bytes of the output.
+func runShell(_ command: String, in folder: String, timeout: TimeInterval, profile: String? = nil, keep: Int = Toolbox.maxOutput) throws -> CommandResult {
     var pipeEnds: [Int32] = [0, 0]
     guard pipe(&pipeEnds) == 0 else { throw ToolError("Cannot run commands right now.") }
     defer { close(pipeEnds[0]) }
@@ -42,7 +45,6 @@ func runShell(_ command: String, in folder: String, timeout: TimeInterval, profi
 
     _ = fcntl(pipeEnds[0], F_SETFL, O_NONBLOCK)
     var head = Data(), tail = Data(), total = 0
-    let keep = Toolbox.maxOutput
     var chunk = [UInt8](repeating: 0, count: 65536)
     func drain() {
         // Bounded, so endless output cannot block the timeout check.
@@ -77,7 +79,7 @@ func runShell(_ command: String, in folder: String, timeout: TimeInterval, profi
     var output = String(decoding: head, as: UTF8.self)
     if hidden > 0 { output += "\n[... \(hidden) bytes removed ...]\n" }
     output += String(decoding: tail, as: UTF8.self)
-    return CommandResult(output: output, end: end ?? (signal == 0 ? .exited((code >> 8) & 0xFF) : .signalled(signal)))
+    return CommandResult(output: output, end: end ?? (signal == 0 ? .exited((code >> 8) & 0xFF) : .signalled(signal)), cut: hidden > 0)
 }
 
 extension Toolbox {
@@ -101,6 +103,7 @@ extension Toolbox {
             // Noted before it starts: a command must never run twice by itself.
             let entry = log.count
             log.append("Ran \(command.prefix(200))")
+            forgetLooks()
             let result = try runShell(command, in: workspace.root, timeout: timeout, profile: sealed ? sealedProfile(root: workspace.root) : nil)
             let ending = switch result.end {
             case .exited(let code): "exit code \(code)"

@@ -31,9 +31,11 @@ final class DataQuery {
         if !single {
             guard info.st_size <= Self.maxSize else { throw ToolError("\(name) is too large.") }
             // Immutable keeps SQLite from making helper files next to the database.
-            // With unsaved pages in a -wal file it has to look at that file too.
-            var wal = stat()
-            let busy = stat(url.path + "-wal", &wal) == 0 && wal.st_size > 0
+            // With unsaved pages in a -wal or -journal file it has to look at that too.
+            let busy = ["-wal", "-journal"].contains { end in
+                var extra = stat()
+                return stat(url.path + end, &extra) == 0 && extra.st_size > 0
+            }
             let path = url.path.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "/._-"))) ?? url.path
             guard sqlite3_open_v2("file:\(path)?mode=ro" + (busy ? "" : "&immutable=1"), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { throw failure() }
         } else {
@@ -56,6 +58,11 @@ final class DataQuery {
 
     private func failure() -> ToolError {
         let code = sqlite3_errcode(db) & 0xff
+        // Repairing it would mean writing, which only the owner's app should do.
+        if code == SQLITE_READONLY, sqlite3_extended_errcode(db) != SQLITE_READONLY {
+            return ToolError("The database has an unfinished change, so its content is not reliable. Tell the user to open it once in the app it belongs to.")
+        }
+        if code == SQLITE_BUSY { return ToolError("Another app is writing to the database right now. Try again later.") }
         if code == SQLITE_AUTH || code == SQLITE_READONLY { return ToolError("query_data can only read, with one SELECT.") }
         if code == SQLITE_INTERRUPT { return ToolError("The query took too long. Make it simpler.") }
         return ToolError(db.map { String(cString: sqlite3_errmsg($0)) } ?? "Cannot open the data.")
@@ -91,8 +98,8 @@ final class DataQuery {
         }
     }
 
-    private func run(_ sql: String, limit: Int) throws -> String {
-        deadline = Date.now.addingTimeInterval(Self.seconds)
+    private func run(_ sql: String, limit: Int, until end: Date? = nil) throws -> String {
+        deadline = end ?? Date.now.addingTimeInterval(Self.seconds)
         defer { deadline = .distantFuture }
         var statement: OpaquePointer?, rest = ""
         let code = sql.withCString { start in
@@ -156,11 +163,16 @@ final class DataQuery {
     func overview(rows: Int = 3) throws -> String {
         let names = try tables()
         guard !names.isEmpty else { return "It has no tables." }
-        return try names.map { name in
-            let columns = try run("SELECT group_concat(trim(name || ' ' || type), ', ') FROM pragma_table_info(\(quoted(name, "'")))", limit: 1).components(separatedBy: "\n").last!
-            let count = try run("SELECT count(*) FROM \(quoted(name))", limit: 1).components(separatedBy: "\n").last!
-            let first = rows == 0 || count == "0" ? "" : try "\n" + run("SELECT * FROM \(quoted(name)) LIMIT \(rows)", limit: rows).components(separatedBy: "\n").dropFirst().joined(separator: "\n")
-            return "\(name) (\(columns)), \(count) rows\(first)"
+        // One broken view or slow table must not hide the others. All of them share
+        // the time of one query.
+        let end = Date.now.addingTimeInterval(Self.seconds)
+        return names.map { name in
+            guard let columns = try? run("SELECT trim(name || ' ' || type) FROM pragma_table_info(\(quoted(name, "'")))", limit: Self.maxColumns).components(separatedBy: "\n").dropFirst().joined(separator: ", ") else {
+                return "\(name) (cannot be read)"
+            }
+            let count = (try? run("SELECT count(*) FROM \(quoted(name))", limit: 1, until: end))?.components(separatedBy: "\n").last
+            let first = rows == 0 || count == "0" ? nil : try? run("SELECT * FROM \(quoted(name)) LIMIT \(rows)", limit: rows, until: end).components(separatedBy: "\n").dropFirst().joined(separator: "\n")
+            return "\(name) (\(columns))" + (count.map { ", \($0) rows" } ?? "") + (first.map { "\n" + $0 } ?? "")
         }.joined(separator: "\n")
     }
 
@@ -171,9 +183,9 @@ final class DataQuery {
         let numeric = indices.map { column in
             let values = table.rows.compactMap { $0[column] }
             // "007" and long ids are names, not numbers.
-            return !values.isEmpty && values.allSatisfy { $0.count <= 15 && $0.wholeMatch(of: /-?(?:0|[1-9]\d*)(?:\.\d+)?/) != nil }
+            return !values.isEmpty && values.allSatisfy { $0.wholeMatch(of: /\s*-?(?:(?:0|[1-9]\d{0,14})(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d{1,3})?\s*/) != nil }
         }
-        let types = indices.map { column in !numeric[column] ? "TEXT" : table.rows.contains { $0[column]?.contains(".") == true } ? "REAL" : "INTEGER" }
+        let types = indices.map { column in !numeric[column] ? "TEXT" : table.rows.contains { $0[column]?.contains(/[.eE]/) == true } ? "REAL" : "INTEGER" }
         let definition = indices.map { quoted(table.columns[$0]) + " " + types[$0] }.joined(separator: ", ")
         guard sqlite3_exec(db, "CREATE TABLE data (\(definition)); BEGIN", nil, nil, nil) == SQLITE_OK else { throw failure() }
         var insert: OpaquePointer?
@@ -183,7 +195,7 @@ final class DataQuery {
         for row in table.rows {
             // The type of the column turns the text of a number into a number.
             for (index, value) in row.enumerated() {
-                if let value { sqlite3_bind_text(insert, Int32(index + 1), value, -1, copy) } else { sqlite3_bind_null(insert, Int32(index + 1)) }
+                if let value { sqlite3_bind_text(insert, Int32(index + 1), numeric[index] ? value.trimmingCharacters(in: .whitespaces) : value, -1, copy) } else { sqlite3_bind_null(insert, Int32(index + 1)) }
             }
             guard sqlite3_step(insert) == SQLITE_DONE else { throw failure() }
             sqlite3_reset(insert)
@@ -197,7 +209,7 @@ final class DataQuery {
         if kind == "json" {
             guard let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else { throw ToolError("\(name) is not valid JSON.") }
             // Either a list, one field that holds the list, or a single record.
-            let lists = (json as? [String: Any])?.values.compactMap { $0 as? [[String: Any]] } ?? []
+            let lists = (json as? [String: Any])?.values.compactMap { $0 as? [[String: Any]] }.filter { !$0.isEmpty } ?? []
             let records = json as? [[String: Any]] ?? (lists.count == 1 ? lists[0] : (json as? [String: Any]).map { [$0] }) ?? []
             columns = Set(records.flatMap(\.keys)).sorted()
             rows = records.map { record in columns.map { text(of: record[$0]) } }

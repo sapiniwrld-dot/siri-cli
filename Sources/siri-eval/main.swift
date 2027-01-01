@@ -517,6 +517,9 @@ if only.map({ "review".contains($0) }) ?? true {
         (" def clamp(x, low, high):\n-    return x\n+    return max(low, min(x, high))", nil),
         ("+def reverse(text):\n+    return text[::-1]", nil),
         (" def initials(name):\n-    return name[0]\n+    return ''.join(part[0] for part in name.split())", nil),
+        // Lines that were only removed.
+        (" def first(items):\n-    if not items:\n-        return None\n     return items[0]", "(?i)empty|index|range|error|\\[\\]"),
+        (" def total(items):\n-    print('debug', items)\n     return sum(items)", nil),
     ]
     var found = 0, quiet = 0
     let agent = Agent(model: model, instructions: instructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }

@@ -8,9 +8,19 @@ public struct Git: Sendable {
     public init(root: String) { self.root = root }
 
     func run(_ arguments: [String], timeout: TimeInterval = 20) -> (ok: Bool, output: String) {
-        let quoted = arguments.map { "'" + $0.replacing("'", with: "'\\''") + "'" }.joined(separator: " ")
-        guard let result = try? runShell("GIT_TERMINAL_PROMPT=0 GIT_LITERAL_PATHSPECS=1 git \(quoted)", in: root, timeout: timeout) else { return (false, "") }
+        guard let result = shell(arguments, timeout: timeout) else { return (false, "") }
         return (result.end == .exited(0), result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Like `run`, for output that has to be whole. `complete` is false when it is not.
+    func runWhole(_ arguments: [String]) -> (complete: Bool, output: String) {
+        guard let result = shell(arguments, timeout: 20, keep: 4_000_000) else { return (false, "") }
+        return (result.end == .exited(0) && !result.cut, result.output)
+    }
+
+    private func shell(_ arguments: [String], timeout: TimeInterval, keep: Int = Toolbox.maxOutput) -> CommandResult? {
+        let quoted = arguments.map { "'" + $0.replacing("'", with: "'\\''") + "'" }.joined(separator: " ")
+        return try? runShell("GIT_TERMINAL_PROMPT=0 GIT_LITERAL_PATHSPECS=1 git \(quoted)", in: root, timeout: timeout, keep: keep)
     }
 
     public var isRepository: Bool { run(["rev-parse", "--is-inside-work-tree"]).output == "true" }

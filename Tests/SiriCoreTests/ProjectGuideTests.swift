@@ -62,8 +62,8 @@ import Testing
     let diff = "diff --git a/a.py b/a.py\nindex 1..2 100644\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n-x = 1\n+x = 2\n@@ -9,2 +9,2 @@ def f():\n-y = 1\n+y = 2\n"
     #expect(changedSpots(in: diff) == ["-x = 1\n+x = 2", "def f():\n-y = 1\n+y = 2"])
     #expect(changedSpots(in: "+a = 1\n+b = 2") == ["+a = 1\n+b = 2"]) // a new file
-    // Only removed lines: there is no new code to check.
-    #expect(changedSpots(in: "--- a/a.py\n+++ b/a.py\n@@ -1,2 +0,0 @@\n-x = 1\n").isEmpty)
+    // A removed check can be a bug as well.
+    #expect(changedSpots(in: "--- a/a.py\n+++ b/a.py\n@@ -1,2 +0,0 @@\n-x = 1\n") == ["-x = 1"])
 }
 
 @Test func aReviewNamesTheExample() {

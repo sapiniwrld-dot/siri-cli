@@ -308,7 +308,7 @@ var turnChange = ""
         let (found, complete) = result.withLock { $0 }
         say(change.file, .bold)
         say(found.isEmpty ? "Nothing noticed." : found.joined(separator: "\n"))
-        if !complete { say("Part of this change could not be read.", .yellow) }
+        if !complete || !change.complete { say("Part of this change could not be read.", .yellow) }
         findings += found.map { "\(change.file): \($0.prefix(300))" }
     }
     say("Reviewed \(changes.count) file\(changes.count == 1 ? "" : "s"). The model misses bugs and can be wrong, so check each point.", .dim)
@@ -528,6 +528,7 @@ if chatView {
         if let look { setLook(look) } else { await handle(message) }
     }
 } else {
+    if case .failure(let error) = vault { say("\(error)", .yellow) }
     while let input = reader.readLine() {
         let prompt = input.trimmingCharacters(in: .whitespaces)
         if !prompt.isEmpty { await handle(prompt) }
