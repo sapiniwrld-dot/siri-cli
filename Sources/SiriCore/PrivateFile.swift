@@ -8,8 +8,8 @@ public let appFolder = FileManager.default.homeDirectoryForCurrentUser.appending
 func writePrivately(_ data: Data, to url: URL) throws {
     let manager = FileManager.default, folder = url.deletingLastPathComponent()
     try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let temporary = folder.appendingPathComponent(".\(url.lastPathComponent).tmp")
-    try? manager.removeItem(at: temporary)
+    let temporary = folder.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+    defer { try? manager.removeItem(at: temporary) }
     guard manager.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]),
           rename(temporary.path, url.path) == 0
     else { throw ToolError("Cannot save \(url.lastPathComponent).") }

@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 
-/// Saved chats: plain JSON files that only the user can read.
+/// Saved chats: encrypted JSON files; see Vault.swift.
 public struct SessionStore: Sendable {
     struct Saved: Codable {
         var folder: String
@@ -9,8 +9,11 @@ public struct SessionStore: Sendable {
     }
 
     let directory: URL
+    /// Nil when the key can not be opened. Then nothing is saved or read.
+    let vault: Vault?
 
-    public init(directory: URL = appFolder.appendingPathComponent("sessions")) {
+    public init(vault: Vault?, directory: URL = appFolder.appendingPathComponent("sessions")) {
+        self.vault = vault
         self.directory = directory
     }
 
@@ -20,15 +23,25 @@ public struct SessionStore: Sendable {
     }
 
     public func save(_ transcript: Transcript, id: String, folder: String) throws {
-        try writePrivately(JSONEncoder().encode(Saved(folder: folder, transcript: transcript)), to: directory.appendingPathComponent(id + ".json"))
+        guard let vault else { throw ToolError("Chats can not be saved without the key.") }
+        try vault.write(JSONEncoder().encode(Saved(folder: folder, transcript: transcript)), to: directory.appendingPathComponent(id + ".json"))
+    }
+
+    private func load(_ name: String) -> Saved? {
+        guard let data = try? vault?.read(directory.appendingPathComponent(name)) else { return nil }
+        return try? JSONDecoder().decode(Saved.self, from: data)
+    }
+
+    /// How many saved chats can not be opened, so the user can be told.
+    public var unreadable: Int {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).count { $0.hasSuffix(".json") && load($0) == nil }
     }
 
     /// The folder of the newest saved chat, if it still exists.
     public func recentFolder() -> String? {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names.filter({ $0.hasSuffix(".json") }).sorted(by: >) {
-            guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
-                  let saved = try? JSONDecoder().decode(Saved.self, from: data)
+            guard let saved = load(name)
             else { continue }
             var isFolder: ObjCBool = false
             if FileManager.default.fileExists(atPath: saved.folder, isDirectory: &isFolder), isFolder.boolValue { return saved.folder }
@@ -42,8 +55,7 @@ public struct SessionStore: Sendable {
         for name in names.filter({ $0.hasSuffix(".json") }).sorted(by: >) {
             let id = String(name.dropLast(5))
             guard id != current,
-                  let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
-                  let saved = try? JSONDecoder().decode(Saved.self, from: data),
+                  let saved = load(name),
                   saved.folder == folder
             else { continue }
             return (id, saved.transcript)

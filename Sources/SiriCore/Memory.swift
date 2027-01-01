@@ -20,15 +20,17 @@ public struct MemoryStore: Sendable {
 
     let url: URL
     let folder: String
+    private let vault: Vault
     private var all: [Memory]
 
-    public init(folder: String, url: URL = appFolder.appendingPathComponent("memory.json")) throws {
+    public init(folder: String, vault: Vault, url: URL = appFolder.appendingPathComponent("memory.json")) throws {
+        self.vault = vault
         self.folder = folder
         self.url = url
         if FileManager.default.fileExists(atPath: url.path) {
             // A damaged file is reported, not silently replaced.
-            guard let saved = try? JSONDecoder().decode([Memory].self, from: Data(contentsOf: url)) else {
-                throw ToolError("Cannot read \(url.path). Fix or remove it to use memory.")
+            guard let saved = try? JSONDecoder().decode([Memory].self, from: vault.read(url)) else {
+                throw ToolError("Cannot read \(url.path). It was damaged, changed, or encrypted with another key. Restore or remove it to use memory.")
             }
             all = saved
         } else {
@@ -64,7 +66,7 @@ public struct MemoryStore: Sendable {
     }
 
     private mutating func save(_ new: some Collection<Memory>) throws {
-        try writePrivately(JSONEncoder().encode(Array(new)), to: url)
+        try vault.write(JSONEncoder().encode(Array(new)), to: url)
         all = Array(new)
     }
 }

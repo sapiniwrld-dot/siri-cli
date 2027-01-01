@@ -30,7 +30,7 @@ private func turn(_ ask: String, _ answer: String) -> [Transcript.Entry] {
 @Test func savedChatsArePrivateAndMatchedByFolder() throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent("siri-store-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: base) }
-    let store = SessionStore(directory: base)
+    let store = SessionStore(vault: try Vault(folder: base.appendingPathComponent("home"), keys: fakeKeys), directory: base)
     let chat = Transcript(entries: turn("a", "1"))
     try store.save(chat, id: "2026-01", folder: "/one")
     try store.save(Transcript(entries: turn("b", "2")), id: "2026-02", folder: "/two")

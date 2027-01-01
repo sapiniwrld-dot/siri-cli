@@ -64,14 +64,14 @@ if arguments.first == "--ask" {
     }
 }
 if arguments.first == "--recent", arguments.count == 1 {
-    if let recent = SessionStore().recentFolder() { FileManager.default.changeCurrentDirectoryPath(recent) }
+    if let recent = SessionStore(vault: try? Vault()).recentFolder() { FileManager.default.changeCurrentDirectoryPath(recent) }
     arguments = []
 }
 if arguments.first == "--acp", arguments.count == 1 {
     // An editor talks to us over standard input and output; see ACP.swift.
     let server = ACPServer(write: { FileHandle.standardOutput.write($0 + Data("\n".utf8)) }) { folder, ui in
         let workspace = try Workspace(root: folder), root = workspace.root, modes = ModeSwitch(root: root)
-        let memories = (try? MemoryStore(folder: root))?.forChat ?? []
+        let memories = (try? MemoryStore(folder: root, vault: Vault()))?.forChat ?? []
         let guide = projectGuide(in: workspace)
         let toolbox = Toolbox(workspace: workspace, ui: ui, modes: modes)
         let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
@@ -165,7 +165,9 @@ if !arguments.isEmpty {
 let chosenTests = settings.tests?[workspace.root]
 await toolbox.setTestCommand(chosenTests.map { $0.isEmpty ? nil : $0 } ?? detectTestCommand(in: workspace.root), trusted: chosenTests?.isEmpty == false)
 
-let store = SessionStore()
+/// A failure is shown once, when the chat starts. Nothing is saved then.
+let vault = Result { try Vault() }
+let store = SessionStore(vault: try? vault.get())
 var sessionID = SessionStore.newID()
 var memory: MemoryStore?
 
@@ -466,6 +468,8 @@ var awaitsLook = false
             say("Resumed the last chat.", .dim)
         } else {
             say("No other saved chat for this folder.", .dim)
+            let lost = store.unreadable
+            if lost > 0 { say("\(lost) saved chat\(lost == 1 ? "" : "s") can not be opened: damaged, changed, or encrypted with another key.", .yellow) }
         }
     case "/context":
         do {
@@ -501,7 +505,7 @@ var awaitsLook = false
             await finish(prompt)
             await learn(from: prompt)
         }
-        do { try store.save(await agent.transcript, id: sessionID, folder: workspace.root) } catch { say("This chat could not be saved.", .yellow) }
+        if case .success = vault { do { try store.save(await agent.transcript, id: sessionID, folder: workspace.root) } catch { say("This chat could not be saved.", .yellow) } }
     }
     await showUsage()
     if chatView { screen.setActivity(nil) }
@@ -510,7 +514,7 @@ var awaitsLook = false
 if chatView {
     screen.start(subtitle: subtitle)
     do {
-        memory = try MemoryStore(folder: workspace.root)
+        memory = try MemoryStore(folder: workspace.root, vault: vault.get())
     } catch { say("\(error)", .yellow) }
     await recallMemories()
     await showUsage()

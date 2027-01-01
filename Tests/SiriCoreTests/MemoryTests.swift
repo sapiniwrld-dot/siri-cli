@@ -3,6 +3,8 @@ import FoundationModels
 import Testing
 @testable import SiriCore
 
+private let memoryVault = try! Vault(folder: FileManager.default.temporaryDirectory.appendingPathComponent("siri-memory-key"), keys: fakeKeys)
+
 private func temporary() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("siri-memory-\(UUID().uuidString)/memory.json")
 }
@@ -10,22 +12,22 @@ private func temporary() -> URL {
 @Test func memoriesPersistPrivatelyPerProject() throws {
     let url = temporary()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    var one = try MemoryStore(folder: "/one", url: url)
+    var one = try MemoryStore(folder: "/one", vault: memoryVault, url: url)
     try one.add("likes  tabs\n", everywhere: true)
     try one.add("deploys with make", everywhere: false)
     try one.add("LIKES tabs", everywhere: true) // same thing again
-    #expect(try MemoryStore(folder: "/one", url: url).forChat == ["deploys with make", "LIKES tabs"])
-    #expect(try MemoryStore(folder: "/two", url: url).forChat == ["LIKES tabs"])
+    #expect(try MemoryStore(folder: "/one", vault: memoryVault, url: url).forChat == ["deploys with make", "LIKES tabs"])
+    #expect(try MemoryStore(folder: "/two", vault: memoryVault, url: url).forChat == ["LIKES tabs"])
     #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
     #expect(try one.forget(1).text == "deploys with make")
     #expect(throws: ToolError.self) { try one.forget(9) }
-    #expect(try MemoryStore(folder: "/one", url: url).forChat == ["LIKES tabs"])
+    #expect(try MemoryStore(folder: "/one", vault: memoryVault, url: url).forChat == ["LIKES tabs"])
 }
 
 @Test func replacingRemovesOnlyTheOldMemory() throws {
     let url = temporary()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    var store = try MemoryStore(folder: "/one", url: url)
+    var store = try MemoryStore(folder: "/one", vault: memoryVault, url: url)
     try store.add("prefers tabs", everywhere: true)
     try store.add("name is Orion", everywhere: true)
     try store.add("prefers spaces", everywhere: true, replacing: store.current[0])
@@ -35,7 +37,7 @@ private func temporary() -> URL {
 @Test func chatGetsTheNewestMemoriesThatFit() throws {
     let url = temporary()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-    var store = try MemoryStore(folder: "/one", url: url)
+    var store = try MemoryStore(folder: "/one", vault: memoryVault, url: url)
     for number in 1...20 { try store.add("fact \(number) " + String(repeating: "word ", count: 30), everywhere: true) }
     #expect(store.forChat.joined().count <= MemoryStore.maxTotal)
     #expect(store.forChat.last?.hasPrefix("fact 20 ") == true)
@@ -45,13 +47,13 @@ private func temporary() -> URL {
     let url = temporary()
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     try writePrivately(Data("oops".utf8), to: url)
-    #expect(throws: ToolError.self) { try MemoryStore(folder: "/one", url: url) }
+    #expect(throws: ToolError.self) { try MemoryStore(folder: "/one", vault: memoryVault, url: url) }
     #expect(try String(contentsOf: url, encoding: .utf8) == "oops")
 }
 
 @Test(arguments: ["my password is hunter2", "the API key is abc", "use sk-ant-REDACTED", "card 4111 1111 1111 1111", "PIN 1234"])
 func secretsAreNotSaved(text: String) throws {
-    var store = try MemoryStore(folder: "/one", url: temporary())
+    var store = try MemoryStore(folder: "/one", vault: memoryVault, url: temporary())
     #expect(throws: ToolError.self) { try store.add(text, everywhere: true) }
 }
 

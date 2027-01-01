@@ -53,7 +53,7 @@ Also `siri "question"` for a single answer. In chat: `/help`, `/new`, `/resume`,
 - `edit_file` needs exactly one match, and rechecks the file after approval in case it changed.
 - `.env`, private keys and similar files are blocked from the file tools.
 - Commands have a timeout and an output cap. `/undo` reverts file-tool changes only, not command effects.
-- Saved chats are plain text on disk, readable only by your user (`0600`). They are not separately encrypted.
+- Saved chats and memories are encrypted with AES-GCM and readable only by your user (`0600`). The key is made by the Secure Enclave (`Vault.swift`). A file that can not be opened is reported, never replaced or deleted. Without the key nothing is saved; there is no fallback to plain text.
 
 ### Small-context strategy
 

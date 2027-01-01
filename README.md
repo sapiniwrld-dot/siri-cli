@@ -110,7 +110,7 @@ Changes and commands ask for approval in the editor, following the same modes. T
 - File tools work only inside the folder you start in, and skip likely secrets such as `.env` and private keys.
 - In Manual mode every command and file change needs your `y`. The table above shows what the other modes allow. Pushing, opening apps and adding plugins always ask.
 - An approved command runs with your full user permissions. It is not limited to the folder, it can use the network, and `/undo` cannot reverse it.
-- Chats, including file text the model read, are saved unencrypted in `~/.siri-cli/sessions`. Only your user can read them. Delete that folder to remove them. Memories are in `~/.siri-cli/memory.json`. Messages that look like they hold a password or key are not remembered.
+- Chats, including file text the model read, and memories are encrypted (AES-GCM) in `~/.siri-cli`. The key comes from your Mac's Secure Enclave, so copied files can not be read on another Mac, and a damaged or changed file is noticed. This also means that saved chats do not move to a new Mac. It does not protect against a program that already runs under your account. Settings and plugins are not encrypted. Delete `~/.siri-cli` to remove everything.
 
 ## How good is it?
 

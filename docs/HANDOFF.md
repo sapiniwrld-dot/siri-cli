@@ -33,7 +33,7 @@ Version 3 so far:
 
 ## Next steps
 
-0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next, from item 6.** All 151 unit tests pass and the release build works. Three pieces of work:
+0. **In progress on 2026-12-31. A, B and C are done; the numbered list below is next, from item 7.** All 157 unit tests pass and the release build works. Three pieces of work:
 
    **A. Plan-then-do removed, tool fixes kept. Measured.** Two full `siri-eval` runs each, `cebdc46` against the tree at that time (before B and C): several 4/10 to 8/10, test loop 4/10 to 5/10, coding 15/20 to 14/20, languages 13/14 both, talk 44/48 to 45/48. No regression found.
 
@@ -76,7 +76,11 @@ Version 3 so far:
       - Only short list items about code are passed on. With the whole file, the model took "read docs/HANDOFF.md first" as its task: coding 10 of 16 against 15 of 16 without. Now 20 of 24 with and without, and the rules are followed in 8 of 9 tries against 3 of 9 (`SIRI_EVAL_ONLY=guide`; `SIRI_EVAL_GUIDE=<folder>` adds rules to the coding tasks).
       - `/review` fills in a form with three worked examples per changed spot. Asked for a list of bugs, the model found some in every change (0 of 3 good changes left alone). Now 8 of 8 good changes are left alone, but only 4 of 9 bugs are found, and 0 of the 3 that were added after the wording was settled. It is weak; the app says so. Idea: run the examples in the sandbox instead of letting the model guess the result.
       - The third identical look at a file or search is answered with a notice. Test loop 9 of 15 against 5 of 15 in alternating runs, coding equal. `docs/design-v4.md` also lists ideas from Agent S.
-   6. Encryption, asked for by the user on 2026-12-31. Today chats and memories are plain text that only the user can read, and they hold file text the model read. Encrypt them with AES-GCM from CryptoKit, which also shows when a file was changed, and keep the key in the Keychain. Decide before building: what happens to old plain files, what happens when the key is gone (say so, never delete), and whether the Keychain asks again after each unsigned build. It does not protect against a program that already runs as the user.
+   6. Done 2027-01-01: encryption of chats and memories (`Vault.swift`). AES-GCM; the file name is part of the check, so files can not be swapped.
+      - The key is a Secure Enclave key, not a Keychain item: the app is unsigned, and the Keychain may ask for the password again after each new build. Different builds can open the same key file without a question.
+      - The first start encrypts old plain files. Until that is done the key is called `key.new`, so an interrupted start goes on. `key.lock` keeps two starts from making two keys. Later, plain files are refused.
+      - Tried with the real app in a temporary home folder: old files converted, resume, broken key, restored key, changed chat.
+      - Not covered: settings (they hold the chosen test commands) and plugins are plain; putting back an older copy of the same chat is not noticed.
    7. SQL and data, asked for by the user on 2026-12-31. Proposal: one `query_data` tool that runs SQL on `.sqlite`, CSV and JSON files inside the project with the SQLite that comes with macOS. Reading only at first: open read-only, refuse `ATTACH` and loading extensions, same path checks as the file tools, limits on time, rows and characters. Changing a database needs approval each time and a way to undo. The database does the arithmetic, not the model. Write the tests first and add data cases to `siri-eval`; check that one more tool does not make the others worse. Online databases need passwords and internet access, so ask the user first.
    8. Optional second engine, approved by the user on 2026-12-31: a larger model through its API, such as Claude. Off by default, switched on only by the user (`/heavy`), key in the Keychain, cost shown, spending limit. It sends code off the Mac, so say that clearly. `Agent` already takes any `LanguageModel`.
    9. Later, only after the app is finished: plugins (chip design, GIS, car simulation) and a free skill for Agensi. The user creates the account and uploads it.
