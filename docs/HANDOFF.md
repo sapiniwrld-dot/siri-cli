@@ -56,6 +56,8 @@ What was added that day:
 
 **Tasks and goals, 2027-01-02:** For a new tracker request naming both, the plan now includes a Task/Goal choice, used by the existing filter. A real-app run of the exact request saved and opened a page whose plan included both types; its general page check passed. The two types have not yet been exercised separately in a browser. 236 unit tests and both acceptance scripts passed. Not installed.
 
+**Swift edit, 2027-01-02:** A targeted guard rejects a whole one-line Swift function inserted into part of that same function and gives the model the full old line for a retry. The regression test reproduced the bad edit; 237 tests pass. In three valid alternating `SIRI_EVAL_ONLY=speaks` runs, before scored 9, 8, 8/12 and after 11, 11, 11/12; Swift failed all three before and passed all three after. After failures: C, C++, C. No INVALID runs. Traces are `/private/tmp/siri-swiftfix-{before,after}-{1,2,3}-1.txt`. This catches one shape of error, not all Swift type errors. Not installed.
+
 **Next, in this order**
 1. **Regression check before installing: done, no loss found in the compared groups.** Alternating valid runs of `9ce3f59` and `81d5f0b`: test loop 2, 2, 0 vs 1, 0, 3 of 5 (4/15 each); several 5, 4, 3 vs 4, 5, 4 of 5 (12/15 vs 13/15); languages 4, 5, 5 vs 7, 6, 7 of 7 (14/21 vs 20/21). Both test-loop scores are below the earlier about 3/5. Release `f6cd1ab` passed `swift test` (230 tests), `Scripts/accept.py` and `Scripts/accept-browser.mjs`, and was installed.
 

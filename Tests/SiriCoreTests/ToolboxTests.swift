@@ -818,3 +818,13 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     await tools.beginRequest("Explain a.py")
     #expect(await tools.readFile("a.py", startLine: nil) == "x = 4")
 }
+
+@Test func aWholeSwiftFunctionCannotReplaceOnlyItsBody() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    let source = "func twice(_ n: Int) -> Int { n + 2 }\n"
+    try box.put("value.swift", source)
+    _ = await tools.readFile("value.swift", startLine: nil)
+    let result = await tools.editFile("value.swift", oldText: "n + 2", newText: "func twice(_ n: Int) -> Int { return n * 2 }")
+    #expect(result.contains("not applied"))
+    #expect(box.get("value.swift") == source)
+}

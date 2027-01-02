@@ -492,6 +492,9 @@ public actor Toolbox {
             if let line = repeatedLine(in: text, oldText: oldText, newText: newText) {
                 throw ToolError("newText repeats the line `\(line)` that comes right after oldText, which would duplicate it. Make oldText cover every line that newText replaces.")
             }
+            if name.hasSuffix(".swift"), let line = enclosingSwiftLine(in: text, oldText: oldText, newText: newText) {
+                throw ToolError("This change was not applied because newText is the whole function but oldText is only part of it. Call edit_file with exactly this oldText:\n\(line)\nand this newText:\n\(newText)")
+            }
             let edited = text.replacingOccurrences(of: oldText, with: newText, options: .literal)
             let result = windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited
             return try save(result, to: url, path: path, before: before, title: "edit \(name)", preview: diff(from: text, to: edited), replaced: oldText, replacement: newText)
@@ -632,6 +635,17 @@ public actor Toolbox {
         let hint = missing.isEmpty ? "" : " One more change is needed: \(name) uses code from another file. Add at the top of \(name):\n" + missing.joined(separator: "\n")
         return (before == nil ? "Created." : "Edited.") + hint
     }
+}
+
+/// Catch a whole single-line Swift function inserted inside that same function.
+func enclosingSwiftLine(in text: String, oldText: String, newText: String) -> String? {
+    guard !oldText.contains("\n"), !newText.contains("\n"),
+          let newName = newText.firstMatch(of: /^\s*func\s+([A-Za-z_]\w*)\s*\(/).map({ String($0.1) }),
+          let line = text.components(separatedBy: "\n").first(where: { $0.contains(oldText) }),
+          line != oldText,
+          let oldName = line.firstMatch(of: /^\s*func\s+([A-Za-z_]\w*)\s*\(/).map({ String($0.1) }),
+          oldName == newName, line.contains("{"), line.contains("}") else { return nil }
+    return line
 }
 
 /// The model sometimes gives one line as oldText and the whole block as newText.
