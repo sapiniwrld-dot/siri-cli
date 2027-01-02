@@ -10,7 +10,7 @@ private func restoreTerminal() {
         guard var settings = saved else { return }
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &settings)
         if changedBackground.withLock({ $0 }) { FileHandle.standardOutput.write(Data(Background.restore.utf8)) }
-        FileHandle.standardOutput.write(Data("\u{1B}[?2004l\u{1B}[?25h\u{1B}[0m\n\n\n".utf8))
+        FileHandle.standardOutput.write(Data("\u{1B}[?1000l\u{1B}[?1006l\u{1B}[?2004l\u{1B}[?25h\u{1B}[0m\n\n\n".utf8))
         saved = nil
     }
 }
@@ -24,6 +24,8 @@ public final class Screen: Sendable {
         var text: String
         var asked: ContinuousClock.Instant
         var answer: Bool?
+        var selectedYes = false
+        var navigated = false
     }
 
     struct State {
@@ -167,7 +169,7 @@ public final class Screen: Sendable {
 
     /// Blocks until the user answers. Cancelling the task counts as no.
     func ask(_ text: String) -> Bool {
-        state.withLock { $0.question = Question(text: text, asked: .now); redraw(&$0) }
+        state.withLock { $0.question = Question(text: text, asked: .now); redraw(&$0); emit("\u{1B}[?1000h\u{1B}[?1006h") }
         while true {
             if Task.isCancelled || state.withLock({ $0.question?.answer != nil }) { break }
             usleep(20_000)
@@ -176,6 +178,7 @@ public final class Screen: Sendable {
             let theme = state.theme
             let yes = state.question?.answer == true && !Task.isCancelled
             state.question = nil
+            emit("\u{1B}[?1000l\u{1B}[?1006l")
             redraw(&state, adding: [theme.text("  " + (yes ? "✓ Approved" : "✗ Not approved"), .dim)])
             return yes
         }
@@ -219,7 +222,7 @@ public final class Screen: Sendable {
     }
 
     static func isArmed(_ question: Question, lastKey: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Bool {
-        now - max(question.asked, lastKey) >= quietTime
+        question.navigated || now - max(question.asked, lastKey) >= quietTime
     }
 
     /// The bottom area: unfinished reply line, status, message box, footer.
@@ -230,6 +233,7 @@ public final class Screen: Sendable {
         if let question = state.question {
             let armed = isArmed(question, lastKey: state.lastKey, now: now)
             lines.append(theme.text("  " + question.text, .bold) + theme.text(armed ? "  y / N" : "  …", armed ? .yellow : .dim))
+            lines.append(theme.text("  " + (question.selectedYes ? "›" : " ") + " Yes     " + (question.selectedYes ? " " : "›") + " No", armed ? .yellow : .dim))
         } else if let activity = state.activity {
             let waves = theme.waves(columns: 12, time: state.phase * 8)
             lines.append(theme.text("  ") + waves[0])
@@ -320,7 +324,17 @@ public final class Screen: Sendable {
             }
             switch key {
             case .text("y"), .text("Y"): question.answer = true
-            case .text("n"), .text("N"), .enter, .escape: question.answer = false
+            case .text("n"), .text("N"), .escape: question.answer = false
+            case .enter: question.answer = question.selectedYes
+            case .up, .left: question.selectedYes = true; question.navigated = true
+            case .down, .right: question.selectedYes = false; question.navigated = true
+            case .mouse(let x, let y):
+                let area = Self.area(state, mode: modes.current, now: now)
+                let row = state.rows - area.lines.count + (state.partial.isEmpty ? 2 : 3)
+                guard y == row else { return nil }
+                if (3...8).contains(x) { question.answer = true }
+                else if (13...17).contains(x) { question.answer = false }
+                else { return nil }
             default: return nil
             }
             state.question = question

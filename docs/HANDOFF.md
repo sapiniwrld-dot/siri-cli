@@ -64,6 +64,8 @@ What was added that day:
 
 **Installed 2027-01-02:** Release build of `ecd017c` passed `Scripts/accept.py` and `Scripts/accept-browser.mjs` and was copied to `~/.local/bin/siri`; the installed binary matched the build. Earlier notes saying these changes were not installed describe their state before this installation. Open issues above remain open.
 
+**Approval controls, 2027-01-02:** The chat approval shows Yes and No; No starts selected. Up/Left selects Yes, Down/Right selects No, and Enter confirms the selection. Mouse clicks on either choice work in an SGR-capable terminal. `y` and `n` still work; an unselected Enter, cancellation, and pasted input never approve. Mouse mode is enabled only while a question is open. 244 unit tests and both acceptance scripts pass. In temporary terminal sessions, mouse No refused, mouse Yes approved, and Up then Enter approved. Not installed.
+
 **Next, in this order**
 1. **Regression check before installing: done, no loss found in the compared groups.** Alternating valid runs of `9ce3f59` and `81d5f0b`: test loop 2, 2, 0 vs 1, 0, 3 of 5 (4/15 each); several 5, 4, 3 vs 4, 5, 4 of 5 (12/15 vs 13/15); languages 4, 5, 5 vs 7, 6, 7 of 7 (14/21 vs 20/21). Both test-loop scores are below the earlier about 3/5. Release `f6cd1ab` passed `swift test` (230 tests), `Scripts/accept.py` and `Scripts/accept-browser.mjs`, and was installed.
 

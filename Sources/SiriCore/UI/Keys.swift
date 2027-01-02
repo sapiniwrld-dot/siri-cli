@@ -1,7 +1,7 @@
 import Foundation
 
 enum Key: Equatable {
-    case text(String), paste(String)
+    case text(String), paste(String), mouse(x: Int, y: Int)
     case enter, newline, backspace, delete, tab, shiftTab, escape
     case left, right, up, down, home, end, wordLeft, wordRight
     case interrupt, endOfInput, clearLine, deleteWord, deleteToEnd
@@ -94,6 +94,11 @@ struct KeyDecoder {
         let code = String(decoding: bytes[2...end], as: UTF8.self)
         bytes.removeSubrange(...end)
         let key: Key?
+        if code.hasPrefix("<"), code.hasSuffix("M") {
+            let values = code.dropFirst().dropLast().split(separator: ";").compactMap { Int($0) }
+            let click: Key? = values.count == 3 && values[0] == 0 && values[1] > 0 && values[2] > 0 ? .mouse(x: values[1], y: values[2]) : nil
+            return (click, ())
+        }
         switch code {
         case "A": key = .up
         case "B": key = .down

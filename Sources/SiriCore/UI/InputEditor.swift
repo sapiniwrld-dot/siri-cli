@@ -48,7 +48,7 @@ struct InputEditor {
             cursor = start
         case .up: recall(place - 1)
         case .down: recall(place + 1)
-        case .enter, .tab, .shiftTab, .escape, .interrupt, .endOfInput: break
+        case .enter, .tab, .shiftTab, .escape, .interrupt, .endOfInput, .mouse: break
         }
     }
 

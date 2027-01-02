@@ -90,3 +90,28 @@ private func press(_ keys: [Key], _ state: inout Screen.State, at time: Duration
     #expect(first != later)
     #expect((first + later).allSatisfy { $0.width == 12 })
 }
+
+@Test func arrowsSelectApprovalAndEnterConfirms() {
+    var state = Screen.State(theme: Theme(color: .none))
+    state.question = .init(text: "Apply?", asked: start, answer: nil)
+    _ = press([.up], &state)
+    #expect(state.question?.answer == nil)
+    _ = press([.enter], &state, at: .milliseconds(5050))
+    #expect(state.question?.answer == true)
+    state.question = .init(text: "Apply?", asked: start, answer: nil)
+    _ = press([.up, .down, .enter], &state, at: .seconds(6))
+    #expect(state.question?.answer == false)
+}
+
+@Test func mouseCanAnswerOnlyOnTheApprovalButtons() {
+    var state = Screen.State(theme: Theme(color: .none))
+    state.rows = 24
+    state.question = .init(text: "Apply?", asked: start, answer: nil)
+    let area = Screen.area(state, mode: .manual, now: start + .seconds(5))
+    let row = state.rows - area.lines.count + 2
+    _ = press([.mouse(x: 6, y: row)], &state)
+    #expect(state.question?.answer == true)
+    state.question = .init(text: "Apply?", asked: start, answer: nil)
+    _ = press([.mouse(x: 15, y: row)], &state, at: .seconds(6))
+    #expect(state.question?.answer == false)
+}

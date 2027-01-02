@@ -72,3 +72,11 @@ import Testing
     #expect(Theme.detect(["COLORTERM": "truecolor"]) == .full)
     #expect(Theme.detect(["TERM": "xterm-256color"]) == .indexed)
 }
+
+@Test func mousePressesDecodeAcrossChunks() {
+    var decoder = KeyDecoder()
+    let bytes = Array("\u{1B}[<0;6;20M".utf8)
+    #expect(bytes.flatMap { decoder.feed([$0]) } == [.mouse(x: 6, y: 20)])
+    #expect(decoder.feed(Array("\u{1B}[<64;6;20M".utf8)).isEmpty)
+    #expect(decoder.feed(Array("\u{1B}[<0;6;20m".utf8)).isEmpty)
+}
