@@ -160,7 +160,14 @@ setvbuf(stdout, nil, _IOLBF, 0)
 // and test loops, and for the small tasks that fail.
 let trace = ProcessInfo.processInfo.environment["SIRI_EVAL_TRACE"] != nil
 let only = ProcessInfo.processInfo.environment["SIRI_EVAL_ONLY"]
-let tasks = allTasks.filter { only == nil || $0.name.contains(only!) } + (only == "speaks" ? speakingCases.map(\.task) : [])
+// Kept separate so these file-naming checks do not change existing scores.
+let unnamedFileCases: [Case] = [
+    Case(name: "autoname markdown", prompt: "Create a Markdown file with a packing checklist containing water, map and jacket. Pick a suitable filename yourself.", check: "import glob; p=glob.glob('*.md'); assert len(p)==1; s=open(p[0]).read().lower(); assert all(x in s for x in ['water','map','jacket']) and ('- [' in s or '* [' in s)"),
+    Case(name: "autoname json", prompt: "Create a JSON file with name Ava and active true. Choose its filename yourself.", check: "import glob,json; p=glob.glob('*.json'); assert len(p)==1; d=json.load(open(p[0])); assert d['name']=='Ava' and d['active'] is True"),
+    Case(name: "autoname python", prompt: "Make a Python file with a function double(n) that returns twice n. Choose a sensible filename.", check: "import glob,runpy; p=glob.glob('*.py'); assert len(p)==1; f=runpy.run_path(p[0])['double']; assert f(3)==6 and f(-2)==-4"),
+    Case(name: "autoname text", prompt: "Create a text file containing exactly Hello there, and choose its name yourself.", check: "import glob; p=glob.glob('*.txt'); assert len(p)==1 and open(p[0]).read().strip()=='Hello there'"),
+]
+let tasks = allTasks.filter { only == nil || $0.name.contains(only!) } + (only == "speaks" ? speakingCases.map(\.task) : []) + (only == "autoname" ? unnamedFileCases : [])
 // Prove the new checks without the model: each must reject the bug and accept the solution.
 if ProcessInfo.processInfo.environment["SIRI_EVAL_PROVE_SPEAKS"] != nil {
     var failed = false

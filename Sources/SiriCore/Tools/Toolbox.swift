@@ -40,6 +40,9 @@ public actor Toolbox {
     /// Whether every named file is meant to change.
     private var sweeping = false
     private var wantsChange = false
+    private var newFileRequested = false
+    private var retriedNewFile = false
+    private var markdownChecklist = false
     /// Whether a file was not read for lack of room.
     private var held = false
     /// The one file this part works on, those that had their turn without a
@@ -96,6 +99,10 @@ public actor Toolbox {
         // "Do not touch b.py" names a file that has to stay as it is.
         let excludes = request.contains(/\b(?:don'?t|don’t|do not|not|never|except|without|leave|only|unlike|like)\b/.ignoresCase())
         wantsChange = request.contains(/\b(?:chang|fix|add|renam|set|replac|updat|mak|convert|edit|improv|refactor|translat)/.ignoresCase())
+        newFileRequested = isFileCreationRequest(request)
+        retriedNewFile = false
+        markdownChecklist = newFileRequested && request.contains(/\bmarkdown\b/.ignoresCase()) && request.contains(/\bchecklist\b/.ignoresCase()) && !request.contains(/\b(?:without|no)\s+(?:markdown\s+)?checkbox(?:es)?\b/.ignoresCase())
+        wantsChange = wantsChange || newFileRequested
         // "Do all files need a change?" is a question; "Can you change them?" is not.
         let asks = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") && !request.contains(/^\s*(?:can|could|would|will|please)\b/.ignoresCase())
         let hasFileName = wantsChange && !excludes && !asks && request.contains(/\w\.\w/)
@@ -142,6 +149,9 @@ public actor Toolbox {
     /// reads them all at once and runs out of memory or tool calls.
     public func firstPart() -> String? {
         if let note = renameByItself() { return note }
+        if newFileRequested, modes.current != .plan {
+            return "[Create the requested file with write_file. Choose a suitable filename with the right extension if none was given. \(markdownChecklist ? "For a Markdown checklist use - [ ] checkboxes. " : "")The app will ask the user before saving. Do not claim the file exists until write_file says Created.]"
+        }
         guard oneByOne, modes.current != .plan, let first = named.first else { return nil }
         focus = first
         startPart()
@@ -186,6 +196,11 @@ public actor Toolbox {
     /// calls, or that missed files it names, goes on in a fresh session.
     public func resume(interrupted: Bool) -> Resume {
         if refused { return interrupted ? .stop : .done }
+        if newFileRequested, modes.current != .plan, changed.isEmpty, !retriedNewFile, !Task.isCancelled {
+            retriedNewFile = true
+            startPart()
+            return .with("[No file was created. Choose a suitable filename if needed and call write_file with the requested content. The app asks the user before saving.]")
+        }
         if let focus, !isFinished(focus) {
             // The model may say that it is done, but the file did not change. It
             // gets a few turns at most, so this always ends.
@@ -517,6 +532,9 @@ public actor Toolbox {
                 try requireSeen(url, before)
                 guard !partly.contains(url) else { throw ToolError("You have seen only parts of \(name), so replacing it would lose the rest. Call edit_file with only the lines that change. To add code at the end, leave oldText empty.") }
             }
+            if markdownChecklist, modes.current != .plan, before == nil, url.pathExtension.lowercased() == "md", !content.contains(/(?m)^[ \t]*[-*+][ \t]+\[[ xX]\]/) {
+                throw ToolError("This change was not applied because the Markdown checklist has no Markdown checkboxes. Call write_file again with each item written as - [ ] followed by the item.")
+            }
             let old = try before.map { try workspace.text($0, name: name) } ?? ""
             guard before == nil || old != content else { throw ToolError("\(name) already has this content.") }
             return try save(content, to: url, path: path, before: before, title: "\(before == nil ? "create" : "replace") \(name)", preview: diff(from: old, to: content), replaced: old, replacement: content)
@@ -635,6 +653,14 @@ public actor Toolbox {
         let hint = missing.isEmpty ? "" : " One more change is needed: \(name) uses code from another file. Add at the top of \(name):\n" + missing.joined(separator: "\n")
         return (before == nil ? "Created." : "Edited.") + hint
     }
+}
+
+/// Recognize direct requests, not questions about how to create a file.
+func isFileCreationRequest(_ text: String) -> Bool {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.contains(/\b(?:do not|don't|never|without)\s+(?:create|make|write|add|generate)\b/.ignoresCase()),
+          !text.contains(/\b(?:plan|example|instructions)\s+(?:for|to|on)\b/.ignoresCase()) else { return false }
+    return text.contains(/^\s*(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+(?:you|we)\s+|let'?s\s+|i\s+(?:want|need)\s+(?:you\s+)?to\s+)*(?:create|make|write|add|generate)\b[\s\S]{0,160}\bfiles?\b/.ignoresCase())
 }
 
 /// Catch a whole single-line Swift function inserted inside that same function.

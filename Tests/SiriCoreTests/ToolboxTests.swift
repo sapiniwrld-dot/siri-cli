@@ -828,3 +828,49 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(result.contains("not applied"))
     #expect(box.get("value.swift") == source)
 }
+
+@Test func explicitFileRequestsGetOneRetry() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    await tools.beginRequest("Create a Markdown file with a packing checklist. Choose its filename.")
+    let note = await tools.firstPart()
+    #expect(note?.contains("write_file") == true)
+    #expect(note?.contains("extension") == true && note?.contains("checkbox") == true)
+    guard case .with(let retry) = await tools.resume(interrupted: false) else { Issue.record("should retry"); return }
+    #expect(retry.contains("write_file"))
+    #expect(await tools.resume(interrupted: false) == .done)
+}
+
+@Test func refusingAFileStopsTheRetry() async throws {
+    let box = try Sandbox(), tools = try box.toolbox(FakeUI(answer: false))
+    await tools.beginRequest("Create a text file with Hello.")
+    #expect(await tools.writeFile("hello.txt", content: "Hello") == Toolbox.refusal)
+    #expect(await tools.resume(interrupted: false) == .done)
+    #expect(box.get("hello.txt") == nil)
+}
+
+@Test func aFileRequestDoesNotOverridePlanMode() async throws {
+    let box = try Sandbox(), tools = try box.toolbox(mode: .plan)
+    await tools.beginRequest("Create a text file with Hello.")
+    #expect(await tools.firstPart() == nil)
+    #expect(await tools.resume(interrupted: false) == .done)
+}
+
+@Test func explicitFileCreationIsNotAQuestionOrADescription() {
+    for text in ["Create a Markdown file with a checklist.", "Can you make a JSON file?", "Write a new Python file."] { #expect(isFileCreationRequest(text), "\(text)") }
+    for text in ["How do I create a file?", "Do not create a file", "Explain how to create a file", "Make a plan for a new file", "My file is called notes.md"] { #expect(!isFileCreationRequest(text), "\(text)") }
+}
+
+@Test func aRequestedMarkdownChecklistNeedsMarkdownCheckboxes() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    await tools.beginRequest("Create a Markdown file with a packing checklist.")
+    #expect(await tools.writeFile("packing.md", content: "[ ] water\n[ ] map\n").contains("checkbox"))
+    #expect(box.get("packing.md") == nil && ui.asked.withLock { $0.isEmpty })
+    #expect(await tools.writeFile("packing.md", content: "- [ ] water\n- [ ] map\n") == "Created.")
+    #expect(ui.asked.withLock { $0.count } == 1)
+}
+
+@Test func aMarkdownChecklistCanExplicitlyOmitCheckboxes() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    await tools.beginRequest("Create a Markdown file with a checklist without checkboxes.")
+    #expect(await tools.writeFile("list.md", content: "- Water\n- Map\n") == "Created.")
+}
