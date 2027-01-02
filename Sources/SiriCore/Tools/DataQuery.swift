@@ -13,6 +13,8 @@ final class DataQuery {
     private var deadline = Date.distantFuture
     /// A CSV or JSON file has a single table, called data.
     private let single: Bool
+    /// That file's own name without its ending, which the model uses for the table.
+    private let ownName: String
 
     static func isDatabase(_ url: URL) -> Bool {
         // Opening a pipe would wait forever.
@@ -28,6 +30,7 @@ final class DataQuery {
         guard stat(url.path, &info) == 0 else { throw ToolError("\(name) does not exist. Use list_files to see the files.") }
         guard info.st_mode & S_IFMT == S_IFREG else { throw ToolError("\(name) is not a file.") }
         single = !Self.isDatabase(url)
+        ownName = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
         if !single {
             guard info.st_size <= Self.maxSize else { throw ToolError("\(name) is too large.") }
             // Immutable keeps SQLite from making helper files next to the database.
@@ -43,8 +46,9 @@ final class DataQuery {
             guard let data = try? Data(contentsOf: url) else { throw ToolError("Cannot read \(name).") }
             let table = try Self.table(in: data, name: name)
             guard sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw failure() }
-            try load(table)
+            try load(table, as: "data")
         }
+        addDateFunctions()
         // A prepared database must not run functions of its own choosing.
         sqlite3_exec(db, "PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;", nil, nil, nil)
         sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 50_000_000)
@@ -81,20 +85,89 @@ final class DataQuery {
 
     // MARK: Asking
 
-    func answer(_ sql: String) throws -> String {
+    /// `file` finds another table file of the project by its name, for joins.
+    func answer(_ sql: String, file: (String) -> URL? = { _ in nil }) throws -> String {
+        var sql = sql
+        // Each round settles one name the database does not know.
+        for _ in 0..<6 {
+            do { return try read(sql) } catch let error as ToolError {
+                guard single, let next = try settled(sql, error.description, file) else { throw error }
+                sql = next
+            }
+        }
+        return try read(sql)
+    }
+
+    private func read(_ sql: String) throws -> String {
         onlyReading(true)
         defer { onlyReading(false) }
-        do { return try run(sql, limit: Self.maxRows) } catch let error as ToolError {
-            // The model names the table after the file, whatever it is told.
-            if single, error.description.hasPrefix("no such column"), !sql.contains(/\bfrom\b/.ignoresCase()) {
-                let clause = sql.firstRange(of: /\s+(?:where|group\s+by|order\s+by|limit)\b|\s*;?\s*$/.ignoresCase())?.lowerBound ?? sql.endIndex
-                return try run(sql[..<clause] + " FROM data" + sql[clause...], limit: Self.maxRows)
-            }
-            guard single, let missing = error.description.wholeMatch(of: /no such table: (.+)/)?.1, missing != "data" else { throw error }
+        let result = try run(withDecimals(sql), limit: Self.maxRows)
+        // The heading shows the query as it was asked.
+        let heading = result.prefix { $0 != "\n" }
+        return String(heading).replacing("*1.0/", with: "/") + result.dropFirst(heading.count)
+    }
+
+    /// The model names the table after the file, whatever it is told.
+    private func settled(_ sql: String, _ error: String, _ file: (String) -> URL?) throws -> String? {
+        if error.hasPrefix("no such column"), !sql.contains(/\bfrom\b/.ignoresCase()) {
+            let clause = sql.firstRange(of: /\s+(?:where|group\s+by|order\s+by|limit)\b|\s*;?\s*$/.ignoresCase())?.lowerBound ?? sql.endIndex
+            return sql[..<clause] + " FROM data" + sql[clause...]
+        }
+        guard let missing = error.wholeMatch(of: /no such table: (.+)/)?.1, missing != "data" else { return nil }
+        let base = Self.baseName(String(missing))
+        func renamed(to table: String) -> String? {
             let name = missing.split(separator: ".").map { "[\"'`\\[]?" + NSRegularExpression.escapedPattern(for: String($0)) + "[\"'`\\]]?" }.joined(separator: "\\.")
-            let fixed = sql.replacingOccurrences(of: "(?i)\\b(from|join)\\s+[\"'`\\[]?" + name + "[\"'`\\]]?(?![\\w.])", with: "$1 data", options: .regularExpression)
-            guard fixed != sql else { throw error }
-            return try run(fixed, limit: Self.maxRows)
+            let fixed = sql.replacingOccurrences(of: "(?i)\\b(from|join)\\s+[\"'`\\[]?" + name + "[\"'`\\]]?(?![\\w.])", with: "$1 " + NSRegularExpression.escapedTemplate(for: table), options: .regularExpression)
+            return fixed == sql ? nil : fixed
+        }
+        if base.lowercased() == ownName.lowercased() {
+            // A view keeps "orders.id" working next to other tables.
+            try nameOwnTable()
+            return base == missing ? sql : renamed(to: quoted(base))
+        }
+        if let url = file(String(missing)) {
+            try add(url, as: base)
+            return base == missing ? sql : renamed(to: quoted(base))
+        }
+        return renamed(to: "data")
+    }
+
+    private static func baseName(_ table: String) -> String {
+        let end = (table as NSString).pathExtension.lowercased()
+        return tableKinds.contains(end) ? (table as NSString).deletingPathExtension : table
+    }
+
+    static let tableKinds = ["csv", "tsv", "tab", "json"]
+
+    private func nameOwnTable() throws {
+        guard ownName.lowercased() != "data" else { return }
+        guard sqlite3_exec(db, "CREATE VIEW IF NOT EXISTS \(quoted(ownName)) AS SELECT * FROM data", nil, nil, nil) == SQLITE_OK else { throw failure() }
+    }
+
+    /// Loads another table file next to the first one. `url` must have passed the
+    /// workspace's path checks.
+    func add(_ url: URL, as table: String) throws {
+        var info = stat()
+        let name = url.lastPathComponent
+        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw ToolError("\(name) is not a file.") }
+        guard info.st_size <= Self.maxTableSize else { throw ToolError("\(name) is too large.") }
+        guard let data = try? Data(contentsOf: url) else { throw ToolError("Cannot read \(name).") }
+        try load(Self.table(in: data, name: name), as: table)
+    }
+
+    /// YEAR, MONTH and DAY, which other databases have and the model uses. A date in
+    /// another form is an error: a count of 0 would look like an answer.
+    private func addDateFunctions() {
+        for (index, name) in ["year", "month", "day"].enumerated() {
+            sqlite3_create_function_v2(db, name, 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, UnsafeMutableRawPointer(bitPattern: index + 1), { context, _, values in
+                guard let value = values?[0], sqlite3_value_type(value) != SQLITE_NULL, let raw = sqlite3_value_text(value) else { return sqlite3_result_null(context) }
+                let text = String(cString: raw)
+                guard let match = text.firstMatch(of: /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/) else {
+                    return sqlite3_result_error(context, "YEAR, MONTH and DAY need dates such as 2026-03-31, but this one is \(text.prefix(40)). Use LIKE or substr() that fits this form.", -1)
+                }
+                let parts = [match.1, match.2, match.3]
+                sqlite3_result_int(context, Int32(parts[Int(bitPattern: sqlite3_user_data(context)) - 1]) ?? 0)
+            }, nil, nil, nil)
         }
     }
 
@@ -137,26 +210,62 @@ final class DataQuery {
 
     /// The tables of a database, for a name that is not a file.
     func tables() throws -> [String] {
-        try run("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name", limit: 30)
+        try run("SELECT name FROM sqlite_master WHERE type IN ('table'\(single ? "" : ", 'view'")) AND name NOT LIKE 'sqlite_%' ORDER BY name", limit: 30)
             .components(separatedBy: "\n").dropFirst().filter { !$0.hasPrefix("[more") }
+    }
+
+    private func columns(_ table: String, onlyText: Bool = false) -> [String] {
+        ((try? run("SELECT lower(name) FROM pragma_table_info(\(quoted(table, "'")))" + (onlyText ? " WHERE type LIKE '%TEXT%' OR type LIKE '%CHAR%'" : ""), limit: Self.maxColumns)) ?? "").components(separatedBy: "\n").dropFirst().map { $0 }
+    }
+
+    /// The table of a single file is called after the file.
+    private func shown(_ table: String) -> String { single && table == "data" ? ownName : table }
+
+    /// How two tables fit together, judged by names such as customer_id.
+    private func join(_ base: String, _ other: String) -> String? {
+        let here = columns(base), there = columns(other)
+        func link(_ table: String, in list: [String]) -> String? {
+            let name = table.lowercased()
+            return [name, String(name.dropLast(name.hasSuffix("s") ? 1 : 0))].flatMap { [$0 + "_id", $0 + "id"] }.first(where: list.contains)
+        }
+        let (first, second) = (shown(base), shown(other))
+        let on = if let key = link(second, in: here), there.contains("id") { "\(second).id = \(first).\(key)" } else if let key = link(first, in: there), here.contains("id") { "\(first).id = \(second).\(key)" } else { nil as String? }
+        return on.map { "FROM \(first) JOIN \(second) ON \($0)" }
     }
 
     /// For "no such column": where that column is, and how to get at it. The model
     /// otherwise asks the same table again and again.
     func joinHint(for error: String, sql: String) -> String? {
         guard let column = error.wholeMatch(of: /no such column: (?:\w+\.)?(\w+)/)?.1.lowercased(),
-              let from = sql.firstMatch(of: /\bfrom\s+["'`\[]?(\w+)/.ignoresCase())?.1.lowercased(), let names = try? tables() else { return nil }
-        func columns(_ table: String) -> [String] {
-            ((try? run("SELECT lower(name) FROM pragma_table_info(\(quoted(table, "'")))", limit: Self.maxColumns)) ?? "").components(separatedBy: "\n").dropFirst().map { $0 }
+              let from = sql.firstMatch(of: /\bfrom\s+["'`\[]?(\w+)/.ignoresCase())?.1.lowercased(), let names = try? tables(),
+              let base = names.first(where: { shown($0).lowercased() == from || $0.lowercased() == from }) else { return nil }
+        if let other = names.first(where: { $0 != base && columns($0).contains(column) }) {
+            return "\(column) is in \(shown(other))." + (join(base, other).map { " Use: \($0)" } ?? "")
         }
-        guard let base = names.first(where: { $0.lowercased() == from }), let other = names.first(where: { $0 != base && columns($0).contains(column) }) else { return nil }
-        let here = columns(base), there = columns(other)
-        func link(_ table: String, in list: [String]) -> String? {
-            let name = table.lowercased()
-            return [name, String(name.dropLast(name.hasSuffix("s") ? 1 : 0))].flatMap { [$0 + "_id", $0 + "id"] }.first(where: list.contains)
+        // It joins on a column that the other table does not have.
+        let joined = sql.matches(of: /\bjoin\s+["'`\[]?(\w+)/.ignoresCase()).map { $0.1.lowercased() }
+        return names.first { joined.contains($0.lowercased()) }.flatMap { join(base, $0) }.map { "Use: \($0)" }
+    }
+
+    /// What in the tables fits the words of a question: text values it mentions, and
+    /// how the tables join. The model otherwise takes a value from the rows it saw.
+    func tips(for question: String) -> String {
+        guard let all = try? tables(), !question.isEmpty else { return "" }
+        let names = (all.filter { single && $0 == "data" } + all.filter { !(single && $0 == "data") }).prefix(6)
+        let end = Date.now.addingTimeInterval(2)
+        var found: [String] = []
+        for table in names {
+            for column in columns(table, onlyText: true).prefix(20) {
+                // Long lists are names or remarks rather than categories.
+                guard let values = try? run("SELECT DISTINCT \(quoted(column)) FROM \(quoted(table)) LIMIT 201", limit: 201, until: end).components(separatedBy: "\n").dropFirst(), values.count <= 200 else { continue }
+                for value in values where value != "NULL" && value.count > 1 && value.contains(where: \.isLetter) && !value.contains("'") {
+                    guard question.range(of: "(?i)(?<!\\w)" + NSRegularExpression.escapedPattern(for: value) + "(?!\\w)", options: .regularExpression) != nil else { continue }
+                    found.append("\(names.count > 1 ? shown(table) + "." : "")\(column) = '\(value)'")
+                }
+            }
         }
-        let on = if let key = link(other, in: here), there.contains("id") { "\(other).id = \(base).\(key)" } else if let key = link(base, in: there), here.contains("id") { "\(base).id = \(other).\(key)" } else { nil as String? }
-        return "\(column) is in \(other)." + (on.map { " Use: FROM \(base) JOIN \(other) ON \($0)" } ?? "")
+        let joins = names.dropFirst().compactMap { join(names[0], $0) }.prefix(3)
+        return (found.isEmpty ? "" : " In this question: \(found.prefix(6).joined(separator: ", ")).") + (joins.isEmpty ? "" : " To join: \(joins.joined(separator: "; ")).")
     }
 
     /// The tables with their columns, sizes and first rows.
@@ -178,7 +287,7 @@ final class DataQuery {
 
     // MARK: Tables from CSV and JSON
 
-    private func load(_ table: (columns: [String], rows: [[String?]])) throws {
+    private func load(_ table: (columns: [String], rows: [[String?]]), as name: String) throws {
         let indices = table.columns.indices
         let numeric = indices.map { column in
             let values = table.rows.compactMap { $0[column] }
@@ -187,9 +296,9 @@ final class DataQuery {
         }
         let types = indices.map { column in !numeric[column] ? "TEXT" : table.rows.contains { $0[column]?.contains(/[.eE]/) == true } ? "REAL" : "INTEGER" }
         let definition = indices.map { quoted(table.columns[$0]) + " " + types[$0] }.joined(separator: ", ")
-        guard sqlite3_exec(db, "CREATE TABLE data (\(definition)); BEGIN", nil, nil, nil) == SQLITE_OK else { throw failure() }
+        guard sqlite3_exec(db, "CREATE TABLE \(quoted(name)) (\(definition)); BEGIN", nil, nil, nil) == SQLITE_OK else { throw failure() }
         var insert: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT INTO data VALUES (\(indices.map { _ in "?" }.joined(separator: ",")))", -1, &insert, nil) == SQLITE_OK else { throw failure() }
+        guard sqlite3_prepare_v2(db, "INSERT INTO \(quoted(name)) VALUES (\(indices.map { _ in "?" }.joined(separator: ",")))", -1, &insert, nil) == SQLITE_OK else { throw failure() }
         defer { sqlite3_finalize(insert) }
         let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for row in table.rows {
@@ -244,6 +353,12 @@ final class DataQuery {
 }
 
 private func quoted(_ name: String, _ mark: String = "\"") -> String { mark + name.replacing(mark, with: mark + mark) + mark }
+
+/// SQLite drops the decimals of 1 / 4; other databases and people do not. Leaves quoted
+/// text and comments alone.
+func withDecimals(_ sql: String) -> String {
+    sql.replacing(/'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\/|\//) { $0.0 == "/" ? "*1.0/" : String($0.0) }
+}
 
 /// Rows of a CSV file. Finds the separator in the first line.
 func csvRows(_ text: String) -> [[String]] {

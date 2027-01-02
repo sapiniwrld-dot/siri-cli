@@ -145,3 +145,157 @@ func sqlCanOnlyRead(sql: String) async throws {
     try makeDatabase(box, "other.db", "CREATE TABLE orders(id INTEGER);")
     #expect(await tools.queryData("orders", sql: "SELECT count(*) FROM orders").contains("does not exist")) // not clear which
 }
+
+@Test func datesCanBeAskedByYearAndMonth() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("o.csv", "id,date,odd\n1,2026-03-05,3/5/26\n2,2026-04-01,4/1/26\n3,2025-03-09 10:00,3/9/25\n4,,\n")
+    #expect(await tools.queryData("o.csv", sql: "SELECT count(*) FROM o WHERE YEAR(date) = 2026 AND MONTH(date) = 3") == "count(*)\n1")
+    #expect(await tools.queryData("o.csv", sql: "SELECT DAY(date) FROM o WHERE id = 3") == "DAY(date)\n9")
+    // A wrong zero would look like an answer.
+    #expect(await tools.queryData("o.csv", sql: "SELECT count(*) FROM o WHERE MONTH(odd) = 3").contains("3/5/26"))
+}
+
+@Test func csvFilesCanBeJoined() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("orders.csv", "id,customer_id,quantity\n1,1,5\n2,2,1\n3,1,2\n")
+    try box.put("customers.csv", "id,name\n1,Ann\n2,Bo\n")
+    let join = "JOIN customers c ON c.id = o.customer_id GROUP BY c.name ORDER BY 2 DESC"
+    #expect(await tools.queryData("orders.csv", sql: "SELECT c.name, sum(o.quantity) AS n FROM orders o \(join)") == "name | n\nAnn | 7\nBo | 1")
+    #expect(await tools.queryData("orders.csv", sql: "SELECT customers.name FROM orders.csv JOIN customers.csv ON customers.id = orders.customer_id WHERE orders.id = 2") == "name\nBo")
+    #expect(await tools.queryData("orders.csv", sql: "SELECT sum(quantity) FROM orders WHERE customer_id IN (SELECT id FROM customers WHERE name = 'Ann')") == "sum(quantity)\n7")
+    let hint = await tools.queryData("orders.csv", sql: "SELECT name, sum(quantity) FROM orders GROUP BY name")
+    #expect(hint.contains("name is in customers. Use: FROM orders JOIN customers ON customers.id = orders.customer_id"))
+    // Joining still only reads.
+    #expect(await tools.queryData("orders.csv", sql: "DELETE FROM customers").hasPrefix("Error:"))
+    #expect(box.get("customers.csv") == "id,name\n1,Ann\n2,Bo\n")
+}
+
+@Test func joiningDoesNotReachClosedFiles() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("orders.csv", "id\n1\n")
+    try box.put("../project-outside/people.csv", "id,name\n1,Secret\n")
+    try box.link("people.csv", to: box.base.appendingPathComponent("project-outside/people.csv").path)
+    for table in ["people", "\"people.csv\"", "\"../project-outside/people.csv\""] {
+        #expect(await !tools.queryData("orders.csv", sql: "SELECT p.name FROM orders o JOIN \(table) p ON p.id = o.id").contains("Secret"), "\(table)")
+    }
+}
+
+@Test func aFilterTheUserDidNotAskForIsSentBackOnce() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("o.csv", "id,status,country\n1,shipped,Norway\n2,returned,Spain\n3,shipped,Spain\n")
+    await tools.beginRequest("How many orders in o.csv were returned?")
+    let wrong = "SELECT count(*) FROM o WHERE status = 'shipped'"
+    let back = await tools.queryData("o.csv", sql: wrong)
+    #expect(back.contains("'shipped'") && back.contains("were returned?") && !back.contains("2"))
+    #expect(await tools.queryData("o.csv", sql: wrong).hasPrefix("count(*)\n2")) // it may insist
+    #expect(await tools.queryData("o.csv", sql: "SELECT count(*) FROM o WHERE status = 'returned'").hasPrefix("count(*)\n1"))
+    // Another form of the word, patterns and dates are fine.
+    await tools.beginRequest("How many Norwegian orders are in o.csv?")
+    #expect(await tools.queryData("o.csv", sql: "SELECT count(*) FROM o WHERE country = 'Norway' AND status LIKE '%ed' AND '2026-01-01' = '2026-01-01'").hasPrefix("count(*)\n1"))
+}
+
+@Test func aSingleResultIsSpelledOut() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("s.csv", "city,amount\nOslo,20\nRome,30\n")
+    await tools.beginRequest("What is the total amount in s.csv?")
+    #expect(await tools.queryData("s.csv", sql: "SELECT sum(amount) FROM s") == "sum(amount)\n50")
+    #expect(await tools.queryData("s.csv", sql: "SELECT DISTINCT city FROM s") == "city\nOslo\nRome\n[2 rows]")
+}
+
+@Test func aQuestionDoesNotChangeExistingFiles() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("s.csv", "a\n1.255\n")
+    await tools.beginRequest("What is the average of a in s.csv? Round to 2 decimals.")
+    _ = await tools.readFile("s.csv", startLine: nil)
+    #expect(await tools.editFile("s.csv", oldText: "1.255", newText: "1.26").contains("asked a question"))
+    #expect(await tools.writeFile("s.csv", content: "a\n1.26\n").contains("asked a question"))
+    #expect(box.get("s.csv") == "a\n1.255\n")
+    // Requests keep working, also when they start like a question.
+    for request in ["Round the value in s.csv", "What is wrong with s.csv? Fix it.", "Why is a not rounded? Correct that in s.csv.", ""] {
+        try box.put("s.csv", "a\n1.255\n")
+        await tools.beginRequest(request)
+        _ = await tools.readFile("s.csv", startLine: nil)
+        #expect(await tools.editFile("s.csv", oldText: "1.255", newText: "1.26") == "Edited.", "\(request)")
+    }
+}
+
+@Test func questionsOverTwoTablesMentionTheJoin() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("orders.csv", "id,customer_id\n" + (1...300).map { "\($0),1" }.joined(separator: "\n"))
+    try box.put("customers.csv", "id,name\n1,Ann\n")
+    await tools.beginRequest("Who ordered most? Use orders.csv and customers.csv.")
+    #expect(await tools.readFile("orders.csv", startLine: nil).contains("To join: FROM orders JOIN customers ON customers.id = orders.customer_id."))
+    await tools.beginRequest("How many orders are in orders.csv?")
+    #expect(await !tools.readFile("orders.csv", startLine: nil).contains("To join"))
+}
+
+@Test func onlyComparedTextCountsAsAFilter() {
+    #expect(unaskedValues(in: "SELECT replace(a, 'foo', 'bar'), coalesce(b, 'none') FROM t", request: "q") == [])
+    #expect(unaskedValues(in: "SELECT 1 FROM t WHERE a IN ('Oslo', 'Rome') AND b = 'x1'", request: "How many in Oslo?") == ["Rome"])
+}
+
+@Test func divisionKeepsItsDecimals() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("o.csv", "s\na\nb/c\nb/c\nb/c\n")
+    #expect(await tools.queryData("o.csv", sql: "SELECT 100 * count(*) / 8 FROM o") == "100 * count(*) / 8\n50.0")
+    #expect(await tools.queryData("o.csv", sql: "SELECT round(1 / 4, 2) AS part, count(*) /* all */ AS n FROM o WHERE s = 'b/c'") == "part | n\n0.25 | 3")
+}
+
+@Test func aTableShowsWhereTheWordsOfTheQuestionAre() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("orders.csv", "id,customer_id,status\n" + (1...300).map { "\($0),1,\($0 % 2 == 0 ? "shipped" : "returned")" }.joined(separator: "\n"))
+    try box.put("customers.csv", "id,name,country\n1,Ann,Norway\n2,Bo,Spain\n")
+    await tools.beginRequest("How many orders by customers from Norway were returned? Use orders.csv and customers.csv.")
+    let top = await tools.readFile("orders.csv", startLine: nil)
+    #expect(top.contains("orders.status = 'returned'") && top.contains("customers.country = 'Norway'") && !top.contains("'shipped'"))
+    #expect(top.contains("FROM orders JOIN customers ON customers.id = orders.customer_id"))
+    // A wrong filter is answered with the right one.
+    #expect(await tools.queryData("orders.csv", sql: "SELECT count(*) FROM orders WHERE status = 'shipped'").contains("orders.status = 'returned'"))
+    // So is a column looked for in the wrong table.
+    #expect(await tools.queryData("orders.csv", sql: "SELECT count(*) FROM orders o JOIN customers c ON c.customer_id = o.customer_id").contains("JOIN customers ON customers.id = orders.customer_id"))
+}
+
+@Test func aReplyIsCheckedAgainstTheData() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("s.csv", "city,amount\nOslo,20018\nRome,0.5\nRome,\n")
+    await tools.beginRequest("What is the total in s.csv?")
+    #expect(await tools.dataNote(for: "anything") == nil) // nothing was asked yet
+    _ = await tools.queryData("s.csv", sql: "SELECT sum(amount) FROM s")
+    #expect(await tools.dataNote(for: "The total is 20,018.50.") == nil)
+    #expect(await tools.dataNote(for: "About 20019.") == nil) // rounded
+    #expect(await tools.dataNote(for: "The total is 200.")?.contains("20018.5") == true)
+    await tools.beginRequest("How many cities are in s.csv?")
+    _ = await tools.queryData("s.csv", sql: "SELECT DISTINCT city FROM s")
+    #expect(await tools.dataNote(for: "3")?.contains("2") == true)
+    #expect(await tools.dataNote(for: "There are 2 cities.") == nil)
+    await tools.beginRequest("Which city has the highest amount in s.csv?")
+    _ = await tools.queryData("s.csv", sql: "SELECT city FROM s ORDER BY amount DESC LIMIT 1")
+    #expect(await tools.dataNote(for: "Rome")?.contains("Oslo") == true)
+    #expect(await tools.dataNote(for: "It is OSLO.") == nil)
+}
+
+@Test func anEmptyResultPointsToTheFilter() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("o.csv", "id,customer_id,region,n\n1,1,North,5\n")
+    try box.put("customers.csv", "id,country\n1,Norway\n")
+    await tools.beginRequest("What is the sum of n for Norway? Use o.csv and customers.csv.")
+    let empty = await tools.queryData("o.csv", sql: "SELECT sum(n) FROM o WHERE region = 'Norway'")
+    #expect(empty.contains("No row fits") && empty.contains("customers.country = 'Norway'") && !empty.contains("exactly"))
+    #expect(await tools.dataNote(for: "None.") == nil)
+}
+
+/// The note once called a right answer wrong.
+@Test func theNoteStaysAwayFromRightAnswers() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("o.csv", "id,customer\n1,a\n2,b\n3,c\n4,d\n")
+    await tools.beginRequest("How many customers are in o.csv?")
+    _ = await tools.queryData("o.csv", sql: "SELECT count(DISTINCT customer) FROM o")
+    #expect(await tools.dataNote(for: "Four customers placed an order.") == nil)
+    let note = await tools.dataNote(for: "Five customers.")
+    #expect(note?.contains("is 4") == true && note?.contains("trust") == false)
+    // With several queries the last one may only be a step on the way.
+    await tools.beginRequest("What percentage of o.csv is customer a?")
+    _ = await tools.queryData("o.csv", sql: "SELECT count(*) FROM o WHERE customer = 'a'")
+    _ = await tools.queryData("o.csv", sql: "SELECT count(*) FROM o")
+    #expect(await tools.dataNote(for: "It is 25%.") == nil)
+}

@@ -6,11 +6,11 @@
 
 ## GIS, languages and analytics (started 2027-01-02)
 
-**What is on this Mac.** No ArcGIS: no ArcGIS Pro (Windows only), no `arcpy`, no `arcgis` package, and no GDAL, PROJ, QGIS, GeoPandas or Shapely. Compilers and parsers for languages: Python, Node (runs TypeScript, does not check its types), Rust, Swift, C, C++, Ruby, Perl, Bash, SQLite. Missing: Go, Java, PHP, R, Kotlin, `tsc`.
+**What is on this Mac.** No ArcGIS: no ArcGIS Pro (Windows only), no `arcpy`, no `arcgis` package, and no GDAL, PROJ, QGIS, GeoPandas or Shapely. Compilers and parsers for languages: Python, Node (runs TypeScript, does not check its types), Rust, Swift, C, C++, Ruby, Perl, Bash, SQLite. Missing at first: Go, Java, PHP, R, Kotlin, `tsc`; see below.
 
-**New checks** in `Sources/siri-eval/fields.swift`, kept out of the older scores. `SIRI_EVAL_PROVE=1 .build/release/siri-eval` tries all 50 without the model: each rejects the wrong answer and accepts the right one, and every analytics answer is worked out twice (Swift and Python).
+**New checks** in `Sources/siri-eval/fields.swift`, kept out of the older scores. `SIRI_EVAL_PROVE=1 .build/release/siri-eval` tries all of them without the model: each rejects the wrong answer and accepts the right one, and every analytics answer is worked out twice (Swift and Python).
 - `SIRI_EVAL_ONLY=gis`: 6 GIS tasks that are really run with Python, 4 ArcPy scripts and 14 questions. **The ArcPy scripts run against a stand-in that only records the calls.** A pass means the right tools with the right values according to Esri's documentation, not that it works in ArcGIS.
-- `SIRI_EVAL_ONLY=polyglot`: 12 tasks that write code in 10 languages; `speaks` mostly fixes one operator.
+- `SIRI_EVAL_ONLY=polyglot`: 12 tasks that write code in 10 languages, and 20 "fresh" ones that add Go, Java, Kotlin and C#; `speaks` mostly fixes one operator.
 - `SIRI_EVAL_ONLY=analytics`: 14 questions with filters, groups, sums, averages, dates and joins.
 
 **First run, agent unchanged:** gis tasks 4/10, gis questions 2/12 and 1/2 that the notes will not cover, polyglot 6/12. Analytics showed 2/14, but that score is wrong: one question changed a data file and the check then failed all later ones. Each question now gets fresh files. `speaks` 11, 10, 10 of 12 and `data` 8, 7, 8 of 8. None INVALID.
@@ -19,6 +19,94 @@
 - Analytics: the database's answer was right but copied wrongly (50 became 5); a filter came from a sample row (`shipped` when asked for returned); `MONTH()` does not exist in SQLite; two CSV files can not be joined; asked to round an average, the model edited the data file.
 - Languages: a whole function is put inside itself (Rust, Ruby, C++, Swift); Rust and TypeScript are not checked before saving.
 - GIS: it searches the project for facts that are not there, and invents ArcPy calls.
+
+**What changed (version 3.1, 2027-01-02)**
+- Plugins `gis` and `arcpy`. A library that a named file imports picks the plugin. Questions about general facts are answered from the notes, without tools (`asksForFact`).
+- Data: joins over several CSV files, `YEAR`/`MONTH`/`DAY`, hints with the values and joins that fit the question. A filter value the user did not mention goes back once. A pure question may not change a file. After a single query, the app adds a note when the reply does not contain its value. `/` keeps its decimals, so whole-number division such as `price / 10 * 10` needs `CAST(price / 10 AS INTEGER) * 10`.
+- Code: a whole function sent for a part of it replaces that function, and a whole file sent for one line replaces the file. Functions the model drops twice are kept, and the user is asked. Lost functions are also noticed in C, C++, C#, Java, Kotlin, Go and Perl. Rust, TypeScript, C++ headers and Go are checked before saving. Undefined Python names go back once. Two `module.exports` lines become one.
+
+**GIS: guidance and tested execution.** The Python formulas and the GeoJSON and paging code were really run. ArcPy was not: there is no ArcGIS on this Mac, so a pass only means the right calls according to Esri's documentation. Sources: developers.arcgis.com (Python API system requirements, REST feature service query, geometry objects) and pro.arcgis.com (ArcPy and tool reference), read on 2027-01-02.
+
+**Old against new, three alternating runs.** Old is the agent at `72284d9`.
+
+| Group | Old | New |
+|---|---|---|
+| analytics (14) | 6, 6, 6 | 12, 11, 11 (1, 2, 2 of them only through the app's note) |
+| gis tasks (10) | 3, 2, 4 | 5, 6, 6 |
+| gis questions (12) | 0, 2, 2 | 10, 9, 11 |
+| gis questions not in the notes (2) | 0, 1, 1 | 0, 0, 1 |
+| polyglot (12) | 5, 5, 5 | 6, 7, 4 |
+| speaks (12) | 11, 12, 11 | 12, 12, 11 |
+| data (8) | 6, 7, 8 | 7, 7, 7 |
+
+Analytics and GIS are clearly better. The others show no difference beyond the noise. Later changes to the note, the result wording and the code checks were measured in the tables below.
+
+**How the query result is worded.** The totals do not differ beyond the noise. But "How many sales are from Oslo?" failed in 3 of 3 runs with each added wording and in 1 of 3 with only the result, the same as the old version. So the added sentence was taken out.
+
+| Wording | data (8) | analytics (14) |
+|---|---|---|
+| "The result is exactly 50. Copy it unchanged" | 7, 7, 6 | 12, 9, 10 |
+| only the result (kept) | 8, 7, 7 | 11, 10, 9 |
+| `COUNT(*) = 50` | 7, 6, 7 | 11, 11, 10 |
+| "The answer is 50." | 7, 7, 7 | 11, 11, 10 |
+
+**With and without the code changes.** Kept because of `speaks`. One run was INVALID (the Mac slept; gis tasks 5, questions 10) and was repeated.
+
+| Group | Without | With |
+|---|---|---|
+| speaks (12) | 10, 10, 9 | 12, 12, 12 |
+| polyglot (12) | 5, 6, 6 | 6, 6, 3 |
+| gis tasks (10) | 7, 6, 6 | 6, 7, 5 |
+| gis questions (12) | 10, 10, 10 | 11, 9, 10 |
+
+**Tried and dropped: notes on 15 programming languages, and GIS notes split by topic.** The language was picked from the request, the file's ending or the project. The notes helped only with the tasks they were tuned on. The model copies examples: "3 / 2 is 1" in the C# notes became `3.0 / 2.0` in a Fahrenheit formula. Ideas for languages should go into checks by the app, not into notes.
+
+| Group | Earlier notes | Earlier notes, new checks (kept) | New notes, new checks |
+|---|---|---|---|
+| polyglot, tuned on (12) | 7, 4, 8 | 7, 6, 6 | 8, 8, 9 |
+| polyglot fresh (20) | 6, 8, 8 | 8, 9, 7 | 8, 5, 7 |
+| gis tasks (10) | 7, 7, 7 | not run | 7, 4, 6 |
+| gis questions (12) | 10, 11, 9 | not run | 11, 10, 10 |
+| speaks (12) | 12, 12, 12 | not run | 11, 12, 12 |
+
+The new checks (lost functions in more languages, headers, Go, exports) do not raise the scores. They stay because they keep the user's functions from being lost.
+
+`go`, `openjdk`, `kotlin` and `dotnet` were installed with Homebrew for the fresh tasks; the project itself needs none of them. PHP and R are still missing. `SIRI_EVAL_PROVE=1` now proves 70 checks. The fresh tasks were read while deciding, so new ideas need new ones.
+
+Regression check of the older groups: three alternating whole runs, `72284d9` against
+this version, without `data` (measured above). None was INVALID.
+
+| Group | Old | New |
+|---|---|---|
+| coding (10) | 8, 9, 9 | 9, 7, 7 |
+| several (5) | 5, 5, 4 | 5, 3, 4 |
+| direct (12) | 7, 8, 8 | 8, 7, 6 |
+| build (12) | 10, 10, 10 | 8, 10, 10 |
+| wide (4) | 4, 3, 3 | 2, 3, 4 |
+| plugins with / without (10) | 9, 9, 9 / 4, 3, 3 | 9, 8, 8 / 3, 4, 4 |
+| test loop (5) | 4, 2, 0 | 2, 4, 4 |
+| languages (7) | 6, 5, 6 | 7, 6, 6 |
+| long chat (8) | 6, 7, 7 | 8, 7, 7 |
+| guide with / without (3) | 2, 2, 3 / 1, 1, 1 | 2, 3, 2 / 2, 2, 2 |
+| talk (24) | 22, 21, 22 | 22, 21, 21 |
+| memory (26), no-change (8) | 25, 25, 25 and 7, 7, 7 | the same |
+| review: bugs (10), good changes (9) | 4, 4, 4 and 9, 9, 9 | the same |
+
+`coding`, `several` and `direct` looked lower, and one answer in each new run was empty.
+So the tasks behind that were repeated in ten alternating rounds, again none INVALID:
+
+| Task | Old | New |
+|---|---|---|
+| handle empty | 5 of 10 | 7 of 10 |
+| new file | 3 of 10 | 4 of 10 |
+| default argument | 4 of 10 | 7 of 10 |
+| several | 39 of 50 | 39 of 50 |
+| direct | 75 of 120, 1 empty | 79 of 120, 2 empty |
+
+The drop was noise. `build`, `wide` and `plugins` were not repeated; their small
+differences are not explained.
+
+**Still failing nearly always:** percentage returned, department without employees; GIS service pages, Project or Define Projection for an unknown system; Perl add, Rust borrow; most fresh tasks in Java, Kotlin, C#, Go, Perl and Bash.
 
 ## Prompt to continue (Claude Code or Codex)
 

@@ -28,6 +28,8 @@ public actor Toolbox {
     private var warned: [URL: Int] = [:]
     /// How often a change to a file was sent back for repeating existing functions.
     private var repeated: [URL: Int] = [:]
+    /// Files whose unknown names were pointed out once in this request.
+    private var unknown: Set<URL> = []
     private var mayRemove = false
     /// What this request did, for a fresh session that continues it.
     var log: [String] = []
@@ -62,6 +64,15 @@ public actor Toolbox {
     private var hadOldName: Set<String> = []
     /// Every name in the request, to find the parts of a long file it is about.
     private var mentioned: Set<String> = []
+    /// The request itself, and whether it only asks something.
+    var wording = ""
+    var onlyAsks = false
+    /// Filter values that were questioned once in this request.
+    private var doubted: Set<String> = []
+    /// The newest result that is one value, to check the reply against.
+    var lastValue: (file: String, label: String, value: String)?
+    /// How many queries were answered in this request.
+    var answers = 0
     /// Whether the request is a rename and nothing else.
     private var onlyRename = false
     /// What the model has looked at since the last change, to notice going in circles.
@@ -106,6 +117,11 @@ public actor Toolbox {
         // "Do all files need a change?" is a question; "Can you change them?" is not.
         let asks = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") && !request.contains(/^\s*(?:can|could|would|will|please)\b/.ignoresCase())
         let hasFileName = wantsChange && !excludes && !asks && request.contains(/\w\.\w/)
+        wording = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        onlyAsks = isOnlyQuestion(wording)
+        doubted = []
+        lastValue = nil
+        answers = 0
         mentioned = Set(request.prefix(4_000).matches(of: /[A-Za-z_]\w{2,}/).map { String($0.0) })
         rename = excludes || asks ? nil : renameAsked(in: request)
         let files = hasFileName || rename != nil ? (try? workspace.resolve(".")).map { workspace.files(under: $0).paths.map(workspace.relative) } ?? [] : []
@@ -137,6 +153,7 @@ public actor Toolbox {
         rejected = [:]
         warned = [:]
         repeated = [:]
+        unknown = []
     }
 
     public func setTestCommand(_ command: String?, trusted: Bool) {
@@ -350,7 +367,7 @@ public actor Toolbox {
             ui.note("Reading \(name)")
             if DataQuery.isDatabase(url) {
                 touched.insert(name)
-                return "\(name) is a database. Ask it with query_data. Its tables:\n" + (try DataQuery(url, name: name).overview())
+                return "\(name) is a database. Ask it with query_data. Its tables:\n" + (try { let data = try DataQuery(url, name: name); return try data.overview() + tips(data, url) }())
             }
             let data = try workspace.data(at: url)
             let text = try workspace.text(data, name: name).replacingOccurrences(of: "\r\n", with: "\n")
@@ -362,7 +379,7 @@ public actor Toolbox {
                 let top = text.split(separator: "\n", maxSplits: 6)
                 if top.count == 7, text.count > 1_000 {
                     partly.insert(url)
-                    return trim(top.prefix(6).joined(separator: "\n"), to: 1_000) + "\n[more rows not shown. To count, add up or find rows, call query_data.]"
+                    return trim(top.prefix(6).joined(separator: "\n"), to: 1_000) + "\n[more rows not shown. To count, add up or find rows, call query_data.\((try? DataQuery(url, name: name)).map { tips($0, url) } ?? "")]"
                 }
             }
             var lines = text.components(separatedBy: "\n")
@@ -436,16 +453,55 @@ public actor Toolbox {
     func queryData(_ path: String, sql: String?) -> String {
         attempt {
             let url = try dataFile(path), name = workspace.relative(url), sql = sql?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // It copies filters from the rows it saw instead of from the question.
+            if let value = unaskedValues(in: sql, request: wording).first(where: { !doubted.contains($0) }) {
+                doubted.insert(value)
+                let tip = (try? DataQuery(url, name: name)).map { tips($0, url) } ?? ""
+                return "Not run: the user did not mention '\(value)'. The question is: \(wording.prefix(400))\nFilter only by what the question says.\(tip) If '\(value)' is right after all, send the same call again."
+            }
             guard isNew("query:\(name):\(sql)") else { return "You already asked this; the result is above. Use it to answer." }
             ui.note(sql.isEmpty ? "Looking at the data in \(name)" : "Asking \(name): \(sql.prefix(200))")
             let data = try DataQuery(url, name: name)
             touched.insert(name) // Asked for its content, not for a change.
-            guard !sql.isEmpty else { return try data.overview() }
-            do { return try data.answer(sql) } catch let error as ToolError {
+            guard !sql.isEmpty else { return try data.overview() + tips(data, url) }
+            let others = DataQuery.isDatabase(url) ? [] : tableFiles(besides: url)
+            do {
+                let result = try data.answer(sql) { table in
+                    let wanted = (table as NSString).lastPathComponent.lowercased()
+                    return others.first { [$0.lastPathComponent.lowercased(), $0.deletingPathExtension().lastPathComponent.lowercased()].contains(wanted) }
+                }
+                answers += 1
+                lastValue = oneValue(result, counting: wording.contains(/\bhow many\b/.ignoresCase())).map { (name, $0.label, $0.value) }
+                if !wording.isEmpty, result == "No rows." || result.hasSuffix("\nNULL") && !result.dropLast(5).contains("\n") {
+                    return result + "\nNo row fits this query. Check its filter.\(tips(data, url))"
+                }
+                return wording.isEmpty ? result : spelledOut(result)
+            } catch let error as ToolError {
+                guard error.description.contains("no such") else { throw error }
                 // Most mistakes are wrong names, so the right ones follow.
-                throw error.description.contains("no such") ? ToolError("\(error). \(data.joinHint(for: error.description, sql: sql).map { $0 + ". " } ?? "")The right names are: \(trim(try data.overview(rows: 0), to: 3_000)). Correct the SQL and call query_data again. Do not guess the answer.") : error
+                if error.description.contains("no such column") { for other in others.prefix(5) { try? data.add(other, as: other.deletingPathExtension().lastPathComponent) } }
+                throw ToolError("\(error). \(data.joinHint(for: error.description, sql: sql).map { $0 + ". " } ?? "")The right names are: \(trim(try data.overview(rows: 0), to: 3_000)). Correct the SQL and call query_data again. Do not guess the answer.")
             }
         }
+    }
+
+    /// Values and joins that fit the question, over this file and the others it names.
+    private func tips(_ data: DataQuery, _ url: URL) -> String {
+        guard !wording.isEmpty else { return "" }
+        if !DataQuery.isDatabase(url) {
+            let others = tableFiles(besides: url), named = Set(namedFiles(in: wording, files: others.map(workspace.relative)))
+            for other in others.filter({ named.contains(workspace.relative($0)) }).prefix(3) { try? data.add(other, as: other.deletingPathExtension().lastPathComponent) }
+        }
+        return data.tips(for: wording)
+    }
+
+    /// Other CSV, TSV and JSON files that may be joined: only those the file tools may
+    /// read, nearest folder first.
+    private func tableFiles(besides url: URL) -> [URL] {
+        let all = ((try? workspace.resolve(".")).map { workspace.files(under: $0).paths } ?? []).filter { $0 != url && DataQuery.tableKinds.contains($0.pathExtension.lowercased()) }
+            .filter { (try? workspace.resolve(workspace.relative($0))) == $0 }
+        let here = url.deletingLastPathComponent()
+        return all.filter { $0.deletingLastPathComponent() == here } + all.filter { $0.deletingLastPathComponent() != here }
     }
 
     func editFile(_ path: String, oldText: String, newText: String) -> String {
@@ -503,12 +559,17 @@ public actor Toolbox {
                 return try save(windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited, to: url, path: path, before: before, title: "edit \(name)", preview: diff(from: text, to: edited), replaced: text, replacement: edited, onlyRenames: true)
             }
             guard count == 1 else { throw ToolError("oldText matches \(count) places. Include more lines around it.") }
-            let newText = withoutRepeatedEnd(in: text, oldText: oldText, newText: newText)
+            // The model names one line but sends the whole function. Told to send the whole
+            // function as oldText, it often repeated the same call.
+            let whole = wholeDefinition(in: text, oldText: oldText, newText: newText)
+            let oldText = whole?.old ?? oldText
+            if isWholeFile(newText, of: text), !oldText.contains(text.prefix { $0 != "\n" }) {
+                let edited = newText.trimmingCharacters(in: .newlines) + "\n"
+                return try save(windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited, to: url, path: path, before: before, title: "edit \(name)", preview: diff(from: text, to: edited), replaced: text, replacement: edited)
+            }
+            let newText = whole?.new ?? withoutRepeatedEnd(in: text, oldText: oldText, newText: newText)
             if let line = repeatedLine(in: text, oldText: oldText, newText: newText) {
                 throw ToolError("newText repeats the line `\(line)` that comes right after oldText, which would duplicate it. Make oldText cover every line that newText replaces.")
-            }
-            if name.hasSuffix(".swift"), let line = enclosingSwiftLine(in: text, oldText: oldText, newText: newText) {
-                throw ToolError("This change was not applied because newText is the whole function but oldText is only part of it. Call edit_file with exactly this oldText:\n\(line)\nand this newText:\n\(newText)")
             }
             let edited = text.replacingOccurrences(of: oldText, with: newText, options: .literal)
             let result = windows ? edited.replacingOccurrences(of: "\n", with: "\r\n") : edited
@@ -587,12 +648,18 @@ public actor Toolbox {
         guard known == data else { throw ToolError("\(workspace.relative(url)) changed since you read it. Call read_file again.") }
     }
 
-    private func save(_ content: String, to url: URL, path: String, before: Data?, title: String, preview: [PreviewLine], replaced: String, replacement: String, onlyRenames: Bool = false) throws -> String {
+    private func save(_ content: String, to url: URL, path: String, before: Data?, title: String, preview: [PreviewLine], replaced: String, replacement: String, onlyRenames: Bool = false, remark: String? = nil) throws -> String {
+        if ["js", "cjs"].contains(url.pathExtension), case let joined = joinedExports(content), joined != content {
+            let old = before.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            return try save(joined, to: url, path: path, before: before, title: title, preview: diff(from: old, to: joined), replaced: replaced, replacement: joinedExports(replacement), onlyRenames: onlyRenames, remark: remark)
+        }
         let data = Data(content.utf8)
         guard data.count <= Workspace.maxFileSize else { throw ToolError("The new content is too large.") }
         if modes.current == .plan { return Self.planOnly }
+        // Asked for a rounded average, the model rounded the numbers in the file.
+        if onlyAsks, before != nil { return "Not changed: the user asked a question, so \(workspace.relative(url)) stays as it is. Answer the question: \(wording.prefix(400))" }
         // Send broken code back to the model. After two tries the user decides.
-        var preview = preview, doubtful = false
+        var preview = preview, doubtful = remark != nil
         let name = workspace.relative(url)
         let old = before.flatMap { String(data: $0, encoding: .utf8) }
         if let problem = syntaxProblem(in: content, name: name), old.map({ syntaxProblem(in: $0, name: name) == nil }) ?? true {
@@ -603,6 +670,19 @@ public actor Toolbox {
             }
             doubtful = true
             preview.append(PreviewLine(text: "WARNING: this change has a syntax error: \(problem.replacing("\n", with: " "))", style: .yellow))
+        }
+        // Formulas often come without their import. Only a hint, once per file: the name
+        // may come from a place this check does not know.
+        if name.hasSuffix(".py"), !unknown.contains(url) {
+            let before = old.map(undefinedNames) ?? [], elsewhere = missingImports(in: content, name: name, others: pythonFiles()).compactMap { $0.split(separator: " ").last.map(String.init) }
+            // In the middle of a rename the other lines still use the old name.
+            let missing = undefinedNames(in: content).filter { !before.contains($0) && !elsewhere.contains($0) && !wholeWord($0, in: replacement).isEmpty }
+            if !missing.isEmpty {
+                unknown.insert(url)
+                let names = missing.prefix(5).joined(separator: ", ")
+                ui.note("The change uses \(names) without defining it, trying again")
+                throw ToolError("This change was not applied because \(name) uses \(names), which is not defined or imported there. Call the tool again with the same change and the missing import at the top of the file, or with the right name.")
+            }
         }
         // Asked to add a function, the model often replaces the others with it.
         // The rename the user asked for takes no code away, whatever else it changes.
@@ -615,6 +695,17 @@ public actor Toolbox {
                 let both = [replaced, replacement].map { $0.trimmingCharacters(in: .newlines) }.joined(separator: "\n\n") + "\n"
                 let example = both.count <= 3_000 ? "To keep \(names) and add your code, make the call again with exactly this as the new text:\n\(both)" : "Make the call again with new text that also contains \(names)."
                 throw ToolError("This change was not applied because it would delete \(names) from \(name). \(example)")
+            }
+            // Told twice, it sends only the new code again. Nobody asked for the old code to
+            // go, so keep both when that works. Joining them at once made later steps worse.
+            let text = old ?? "", kept = replaced.trimmingCharacters(in: .newlines)
+            if !kept.isEmpty, text.components(separatedBy: kept).count == 2, Set(definitions(in: replaced).map(\.name)).isDisjoint(with: definitions(in: replacement).map(\.name)) {
+                let joined = text.replacingOccurrences(of: kept, with: kept + "\n\n" + replacement.trimmingCharacters(in: .newlines), options: .literal)
+                if !joined.contains("\r"), syntaxProblem(in: joined, name: name) == nil {
+                    ui.note("Keeping \(names)")
+                    let result = try save(joined, to: url, path: path, before: before, title: title, preview: diff(from: text, to: joined), replaced: "", replacement: replacement, remark: "NOTE: this change keeps \(names), which the model left out")
+                    return result.hasPrefix("Edited.") ? result + " \(names) stayed in the file." : result
+                }
             }
             doubtful = true
             preview.append(PreviewLine(text: "WARNING: this change removes \(names)", style: .yellow))
@@ -630,6 +721,7 @@ public actor Toolbox {
             doubtful = true
             preview.append(PreviewLine(text: "WARNING: this change adds \(names) a second time", style: .yellow))
         }
+        if let remark { preview.append(PreviewLine(text: remark, style: .yellow)) }
         if modes.current.appliesChanges, !doubtful {
             ui.show(title, preview: preview)
         } else {
@@ -663,15 +755,51 @@ func isFileCreationRequest(_ text: String) -> Bool {
     return text.contains(/^\s*(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+(?:you|we)\s+|let'?s\s+|i\s+(?:want|need)\s+(?:you\s+)?to\s+)*(?:create|make|write|add|generate)\b[\s\S]{0,160}\bfiles?\b/.ignoresCase())
 }
 
-/// Catch a whole single-line Swift function inserted inside that same function.
-func enclosingSwiftLine(in text: String, oldText: String, newText: String) -> String? {
-    guard !oldText.contains("\n"), !newText.contains("\n"),
-          let newName = newText.firstMatch(of: /^\s*func\s+([A-Za-z_]\w*)\s*\(/).map({ String($0.1) }),
-          let line = text.components(separatedBy: "\n").first(where: { $0.contains(oldText) }),
-          line != oldText,
-          let oldName = line.firstMatch(of: /^\s*func\s+([A-Za-z_]\w*)\s*\(/).map({ String($0.1) }),
-          oldName == newName, line.contains("{"), line.contains("}") else { return nil }
-    return line
+/// When newText is a complete function and oldText only a part of that same function
+/// in the file: the text of the whole function there, and newText indented like it.
+func wholeDefinition(in text: String, oldText: String, newText: String) -> (old: String, new: String)? {
+    let lines = text.components(separatedBy: "\n"), new = newText.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+    func indent(_ line: String) -> Int { line.prefix { $0 == " " || $0 == "\t" }.count }
+    /// Where the function that starts at `start` ends. Nil when that is not clear.
+    func end(of code: [String], from start: Int) -> Int? {
+        let head = code[start], depth = indent(head)
+        if head.contains(/^\s*(?:async\s+)?def\s.*:\s*(?:#.*)?$/) {
+            var last = start
+            for index in code.indices.dropFirst(start + 1) where !code[index].allSatisfy(\.isWhitespace) {
+                if indent(code[index]) <= depth { break }
+                last = index
+            }
+            return last > start ? last : nil
+        }
+        if head.contains(/^\s*def\s/) { return code.indices.dropFirst(start + 1).first { indent(code[$0]) <= depth && code[$0].trimmingCharacters(in: .whitespaces) == "end" } }
+        var open = 0, seen = false
+        for index in code.indices.dropFirst(start) {
+            for character in code[index] where character == "{" || character == "}" { open += character == "{" ? 1 : -1; seen = true }
+            if seen, open <= 0 { return open == 0 ? index : nil }
+            if !seen, index > start { return nil }
+        }
+        return nil
+    }
+    guard let name = definedName(new[0]), end(of: new, from: 0) == new.count - 1 else { return nil }
+    let places = lines.indices.filter { definedName(lines[$0]) == name }
+    guard places.count == 1, let start = places.first, let stop = end(of: lines, from: start), let part = text.range(of: oldText, options: .literal) else { return nil }
+    let depth = indent(lines[start]), old = String(lines[start...stop].joined(separator: "\n").dropFirst(depth))
+    // Lines before the function, their line breaks, and its indentation.
+    let offset = lines[..<start].reduce(0) { $0 + $1.count + 1 } + depth
+    let from = text.index(text.startIndex, offsetBy: offset), to = text.index(from, offsetBy: old.count)
+    guard from < part.lowerBound, part.upperBound <= to, text.components(separatedBy: old).count == 2 else { return nil }
+    let rest = new.dropFirst(), least = rest.filter { !$0.allSatisfy(\.isWhitespace) }.map(indent).min() ?? depth
+    let python = new[0].contains(/^\s*(?:async\s+)?def\s.*:/), shallow = indent(new[0]) < depth && (python ? least <= depth : least < depth)
+    let shifted = rest.map { shallow && !$0.isEmpty ? String(lines[start].prefix(depth)) + $0 : $0 }
+    return (old, ([String(new[0].dropFirst(indent(new[0])))] + shifted).joined(separator: "\n"))
+}
+
+/// The name of the function that starts on this line, in any of the usual languages.
+private func definedName(_ line: String) -> String? {
+    if let match = line.firstMatch(of: /^\s*(?:(?:export|default|public|private|fileprivate|internal|open|static|final|override|mutating|async|pub|unsafe|const)\s+)*(?:def|func|function|fn|fun|sub)\s+(?:\(\w+\s+\*?\w+\)\s*)?([A-Za-z_]\w*)/) { return String(match.1) }
+    // C, C++ and Java: a type, a name, parameters, and the opening brace.
+    guard let match = line.firstMatch(of: /^\s*(?:[A-Za-z_][\w:<>,\[\]]*[\s*&]+)+([A-Za-z_]\w*)\s*\([^;{}]*\)[^;{}()]*\{/), !line.contains(/^\s*(?:else|return|if|for|while|switch|new|throw|case|do|try|await|catch)\b/) else { return nil }
+    return String(match.1)
 }
 
 /// The model sometimes gives one line as oldText and the whole block as newText.
@@ -770,8 +898,10 @@ func lostDefinitions(from old: String, to new: String) -> [String] {
 private func definitions(in text: String) -> [(name: String, code: String)] {
     let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
     return lines.enumerated().compactMap { index, line in
-        guard let match = line.firstMatch(of: /^(?:(?:export|default|public|private|fileprivate|internal|open|static|final|override|mutating|async|pub)\s+)*(?:def|func|function|fn|class|struct|enum)\s+([A-Za-z_]\w*)/) else { return nil }
-        return (String(match.1), lines[(index + 1)...].first { !$0.isEmpty } ?? "")
+        let next = lines[(index + 1)...].first { !$0.isEmpty } ?? ""
+        if let match = line.firstMatch(of: /^(?:(?:export|default|public|private|fileprivate|internal|open|static|final|override|mutating|async|pub)\s+)*(?:class|struct|enum)\s+([A-Za-z_]\w*)/) { return (String(match.1), next) }
+        // C# puts the brace on the next line.
+        return definedName(line.hasSuffix(")") && next == "{" ? line + " {" : line).map { ($0, next) }
     }
 }
 
@@ -880,4 +1010,102 @@ func missingImports(in text: String, name: String, others: [(path: String, text:
         lines.append("from \(module) import \(called)")
     }
     return lines
+}
+
+/// Whether a message is a question and asks for nothing to be changed. Unsure means no.
+func isOnlyQuestion(_ request: String) -> Bool {
+    !request.isEmpty && !asksForChange(request)
+        && !request.contains(/\b(?:chang|fix|add|renam|set|replac|updat|mak|convert|edit|improv|refactor|translat|correct|writ|sav|stor|put|insert|creat|generat|remov|delet|drop|clean|sort|mov|solv|repair|do it|apply|implement|turn|us(?:e|ing) .* instead)/.ignoresCase())
+}
+
+/// Text values a query compares with although the request does not mention them. The
+/// start of the word is enough: "Norwegian" mentions Norway.
+func unaskedValues(in sql: String, request: String) -> [String] {
+    guard !request.isEmpty else { return [] }
+    let request = request.lowercased()
+    let compared = sql.matches(of: /(?:=|<>)\s*'([^']{2,60})'/).map { String($0.1) }
+    let listed = sql.matches(of: /\bin\s*\(\s*('[^()]*')\s*\)/.ignoresCase()).flatMap { $0.1.matches(of: /'([^']{2,60})'/).map { String($0.1) } }
+    return (compared + listed).filter { value in
+        guard value.contains(where: \.isLetter), !value.contains(where: { $0.isNumber || $0 == "%" }) else { return false }
+        return !request.contains(value.lowercased().prefix(max(4, value.count - 3)))
+    }
+}
+
+/// The model miscounts rows. Spelling out a lone number as well ("The result is exactly
+/// 50") did not help in three alternating runs and made one question fail each time.
+func spelledOut(_ result: String) -> String {
+    let lines = result.components(separatedBy: "\n")
+    return lines.count < 3 || lines.last?.hasPrefix("[more") == true ? result : result + "\n[\(lines.count - 1) rows]"
+}
+
+/// Two lines such as `module.exports = { a };` made into one. Only the last one counts in
+/// JavaScript, so the names of the others are lost. Anything less simple stays as it is.
+func joinedExports(_ text: String) -> String {
+    var lines = text.components(separatedBy: "\n"), names: [String] = []
+    let places = lines.indices.filter { lines[$0].contains(/^\s*module\.exports\s*=[^=]/) }
+    guard places.count > 1 else { return text }
+    for place in places {
+        guard let match = lines[place].wholeMatch(of: /module\.exports\s*=\s*(?:\{([^{}]*)\}|([A-Za-z_$][\w$]*))\s*;?\s*/) else { return text }
+        for name in (match.1 ?? match.2 ?? "").split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) where !name.isEmpty && !names.contains(name) { names.append(name) }
+    }
+    lines[places.last!] = "module.exports = { \(names.joined(separator: ", ")) };"
+    for place in places.dropLast().reversed() { lines.remove(at: place) }
+    return lines.joined(separator: "\n")
+}
+
+/// Whether newText is the complete new version of a file. Nothing at the top level of the
+/// old one may be missing from it.
+func isWholeFile(_ new: String, of old: String) -> Bool {
+    func top(_ text: String) -> [String] { text.components(separatedBy: "\n").filter { $0.first.map { !$0.isWhitespace && !"})]".contains($0) } ?? false } }
+    let before = top(old), after = top(new), names = Set(definitions(in: old).map(\.name))
+    guard before.count > 1, !names.isEmpty, before.first == after.first, lostDefinitions(from: old, to: new).isEmpty, names.isSubset(of: definitions(in: new).map(\.name)) else { return false }
+    return before.allSatisfy { after.contains($0) || !definitions(in: $0).isEmpty }
+}
+
+/// A result with one value, or the number of rows when the question asks for a count.
+func oneValue(_ result: String, counting: Bool) -> (label: String, value: String)? {
+    let lines = result.components(separatedBy: "\n")
+    guard lines.count > 1, !lines[0].contains(" | "), lines.last?.hasPrefix("[more") == false else { return nil }
+    if lines.count == 2 { return lines[1] == "NULL" ? nil : (lines[0], lines[1]) }
+    return counting ? ("the number of rows for \(lines[0])", "\(lines.count - 1)") : nil
+}
+
+/// Whether a reply contains a value, also rounded or as a percentage.
+func mentions(_ value: String, in reply: String) -> Bool {
+    guard let number = Double(value) else { return reply.localizedCaseInsensitiveContains(value) }
+    let words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+    if let small = Int(exactly: number), words.indices.contains(small), reply.range(of: "(?i)\\b\(words[small])\\b", options: .regularExpression) != nil { return true }
+    return reply.replacing(/(\d),(?=\d{3}(?!\d))/) { String($0.1) }.matches(of: /-?\d+(?:\.(\d+))?/).contains { match in
+        let said = Double(match.0) ?? .nan, half = 0.5 * pow(10, -Double(match.1?.count ?? 0)) + 1e-9
+        return abs(said - number) <= half || abs(said - number * 100) <= half
+    }
+}
+
+extension Toolbox {
+    /// What the data says when the reply does not say it. The model copies numbers wrongly
+    /// (20018 became 200) even when told the exact result. Only after a single query: with
+    /// more of them the last may be a step on the way, such as a count for a percentage.
+    public func dataNote(for reply: String) -> String? {
+        guard onlyAsks, answers == 1, let last = lastValue, !mentions(last.value, in: reply) else { return nil }
+        return "Checked with \(last.file): \(last.label) is \(last.value). The reply does not say that."
+    }
+
+    /// The libraries used by the files the request names.
+    public func importsInNamedFiles() -> [String] {
+        let files = (try? workspace.resolve(".")).map { workspace.files(under: $0).paths } ?? []
+        let named = Set(namedFiles(in: wording, files: files.map(workspace.relative)).prefix(3))
+        return files.filter { $0.pathExtension == "py" && named.contains(workspace.relative($0)) }.flatMap { url -> [String] in
+            guard let data = try? workspace.data(at: url), let text = try? workspace.text(data, name: "") else { return [] }
+            return text.components(separatedBy: "\n").flatMap { line -> [String] in
+                if let match = line.firstMatch(of: /^\s*from\s+(\w+)/) { return [String(match.1)] }
+                guard let match = line.firstMatch(of: /^\s*import\s+(.+)/) else { return [] }
+                return match.1.split(separator: ",").compactMap { $0.firstMatch(of: /\w+/).map { String($0.0) } }
+            }
+        }
+    }
+
+    /// Whether the request can be answered without the project; see `asksForFact`.
+    public func needsOnlyFacts() -> Bool {
+        asksForFact(wording, files: (try? workspace.resolve(".")).map { workspace.files(under: $0).paths.map(workspace.relative) } ?? [])
+    }
 }

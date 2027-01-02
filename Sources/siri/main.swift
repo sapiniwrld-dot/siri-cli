@@ -81,13 +81,15 @@ if arguments.first == "--acp", arguments.count == 1 {
         return ACPServer.Chat(root: root, modes: modes) { prompt, onText in
             await ready.value
             await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
-            let filter = Mutex(ClaimFilter()), judged = asksForChange(prompt)
+            let filter = Mutex(ClaimFilter()), judged = asksForChange(prompt), said = Mutex("")
             try await agent.send(prompt, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { piece in
                 let text = judged ? filter.withLock { $0.take(piece) } : piece
+                said.withLock { $0 += text }
                 if !text.isEmpty { onText(text) }
             }
             let changed = await toolbox.changed, ran = await toolbox.ran, end = filter.withLock { $0.finish(changed: !changed.isEmpty, ran: ran) }
             onText(end.text + (end.correction.map { "\n" + $0 } ?? ""))
+            if let note = await toolbox.dataNote(for: said.withLock { $0 } + end.text) { onText("\n" + note) }
         }
     }
     let input = Thread {
@@ -142,7 +144,8 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
         do {
             await toolbox.beginRequest(fixingTests ? "" : prompt, mayRemove: !fixingTests && asksToRemove(prompt))
             var message = request(prompt, mode: mode)
-            if let plugin = plugins.best(for: prompt) {
+            let plugin = plugins.best(for: prompt, imports: await toolbox.importsInNamedFiles())
+            if let plugin {
                 if chatView { screen.line("Using the \(plugin.name) plugin", .dim) }
                 message = plugin.added(to: message)
             }
@@ -153,7 +156,7 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
                 lastReply.withLock { $0 += piece }
                 if chatView { screen.stream(piece) } else { terminal.write(piece) }
             }
-            try await agent.send(message, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) { piece in
+            try await agent.send(message, start: await toolbox.firstPart(), withoutTools: plugin != nil && !fixingTests ? await toolbox.needsOnlyFacts() : false, resume: { await toolbox.resume(interrupted: $0) }, onCompact: { say("Summarizing older messages", .dim) }) { piece in
                 show(judged ? filter.withLock { $0.take(piece) } : piece)
             }
             let changed = await toolbox.changed, ran = await toolbox.ran || fixingTests, end = filter.withLock { $0.finish(changed: !changed.isEmpty, ran: ran) }
@@ -162,6 +165,11 @@ func reply(to prompt: String, fixingTests: Bool = false) async -> Bool {
             if let truth = end.correction {
                 say("\(truth) (The model said otherwise, so I left that out.)", .yellow)
                 tell("the app checked your last reply, which said something else: \(truth)")
+            }
+            if let note = await toolbox.dataNote(for: lastReply.withLock { $0 }) {
+                say(note, .yellow)
+                lastReply.withLock { $0 += "\n" + note }
+                tell(note)
             }
             return true
         } catch {

@@ -84,7 +84,7 @@ public final class ACPServer: Sendable {
     private func perform(_ method: String, _ params: [String: Any], id: ID) throws -> [String: Any]? {
         if method == "initialize" {
             state.withLock { $0.ready = true }
-            return ["protocolVersion": 1, "agentCapabilities": ["loadSession": false], "agentInfo": ["name": "siri-cli", "title": "siri-cli", "version": "3"], "authMethods": [Any]()]
+            return ["protocolVersion": 1, "agentCapabilities": ["loadSession": false], "agentInfo": ["name": "siri-cli", "title": "siri-cli", "version": "3.1"], "authMethods": [Any]()]
         }
         guard state.withLock({ $0.ready }) else { throw Failure(code: -32600, message: "Send initialize first.") }
         switch method {

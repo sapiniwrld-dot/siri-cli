@@ -176,6 +176,88 @@ let polyglotTasks: [Checked] = [
             solution: ["report.sql": "SELECT c.name, SUM(o.total) AS total\nFROM customers c JOIN orders o ON o.customer_id = c.id\nGROUP BY c.id, c.name\nORDER BY total DESC;\n"]),
 ]
 
+/// More languages, and tasks that do not name theirs. Written to test notes on each
+/// language, which helped only with the tasks they were tuned on and were dropped.
+let freshTasks: [Checked] = [
+    Checked(task: Case(name: "fresh JavaScript new", prompt: "Create chunk.js with a function chunk(items, size) that splits an array into arrays of at most size items. Export it with module.exports = { chunk }.",
+                       shell: "node -e \"const {chunk}=require('./chunk.js'); if(JSON.stringify(chunk([1,2,3,4,5],2))!=='[[1,2],[3,4],[5]]'||chunk([],3).length!==0) process.exit(1)\"", needs: "node"),
+            solution: ["chunk.js": "function chunk(items, size) {\n  const parts = [];\n  for (let i = 0; i < items.length; i += size) parts.push(items.slice(i, i + size));\n  return parts;\n}\n\nmodule.exports = { chunk };\n"]),
+    Checked(task: Case(name: "fresh TypeScript new", prompt: "Create clamp.ts that exports a function clamp(value: number, low: number, high: number): number, which keeps the value between low and high.",
+                       shell: "echo \"import { clamp } from './clamp.ts'; if (clamp(5, 1, 3) !== 3 || clamp(0, 1, 3) !== 1 || clamp(2, 1, 3) !== 2) process.exit(1)\" > run.mts; node run.mts", needs: "node"),
+            solution: ["clamp.ts": "export function clamp(value: number, low: number, high: number): number {\n  return Math.min(high, Math.max(low, value));\n}\n"]),
+    Checked(task: Case(name: "fresh Rust new", prompt: "Create lib.rs with a public function vowels(text: &str) -> usize that counts the letters a, e, i, o and u, in upper and lower case.",
+                       shell: rust("assert_eq!(vowels(\"Orange TREE\"), 5); assert_eq!(vowels(\"\"), 0);"), needs: "rustc"),
+            solution: ["lib.rs": "pub fn vowels(text: &str) -> usize {\n    text.chars().filter(|c| \"aeiouAEIOU\".contains(*c)).count()\n}\n"]),
+    Checked(task: Case(name: "fresh C new", prompt: "Create reverse.c with a function void reverse(char *s) that reverses a string in place.",
+                       shell: "(cat reverse.c; printf '\\nint main(void) { char a[] = \"abcd\", b[] = \"xyz\", c[] = \"\"; reverse(a); reverse(b); reverse(c); return a[0] == 100 && a[3] == 97 && a[4] == 0 && b[0] == 122 && b[1] == 121 && c[0] == 0 ? 0 : 1; }\\n') > run.c; clang run.c -o testbin && ./testbin", needs: "clang"),
+            solution: ["reverse.c": "#include <string.h>\n\nvoid reverse(char *s) {\n    size_t n = strlen(s);\n    for (size_t i = 0; i < n / 2; i++) {\n        char t = s[i];\n        s[i] = s[n - 1 - i];\n        s[n - 1 - i] = t;\n    }\n}\n"]),
+    Checked(task: Case(name: "fresh C++ new", prompt: "Create join.hpp with a function std::string join(const std::vector<std::string>& parts, const std::string& separator) that puts the separator between the parts.",
+                       shell: "printf '#include \"join.hpp\"\\nint main() { return join({\"a\", \"b\", \"c\"}, \", \") == \"a, b, c\" && join({}, \"-\").empty() && join({\"x\"}, \"-\") == \"x\" ? 0 : 1; }\\n' > run.cpp; clang++ -std=c++20 run.cpp -o testbin && ./testbin", needs: "clang++"),
+            solution: ["join.hpp": "#pragma once\n#include <string>\n#include <vector>\n\ninline std::string join(const std::vector<std::string>& parts, const std::string& separator) {\n    std::string all;\n    for (size_t i = 0; i < parts.size(); i++) all += (i ? separator : \"\") + parts[i];\n    return all;\n}\n"]),
+    Checked(task: Case(name: "fresh Ruby new", prompt: "Create words.rb with a method longest(words) that returns the longest word of an array, or nil for an empty array.",
+                       shell: "ruby -e \"require './words'; exit(longest(['ab','abcd','abc'])=='abcd' && longest([]).nil?)\"", needs: "ruby"),
+            solution: ["words.rb": "def longest(words)\n  words.max_by(&:length)\nend\n"]),
+    Checked(task: Case(name: "fresh Perl new", prompt: "Create words.pl with a sub count_words that returns how many words separated by spaces its argument has.",
+                       shell: "perl -e 'require \"./words.pl\"; exit(count_words(\"a bc  d\") == 3 && count_words(\"x\") == 1 && count_words(\"\") == 0 ? 0 : 1)'", needs: "perl"),
+            solution: ["words.pl": "use strict;\nuse warnings;\n\nsub count_words { my ($text) = @_; my @words = split ' ', $text; return scalar(@words); }\n\n1;\n"]),
+    Checked(task: Case(name: "fresh Bash new", prompt: "Create backwards.sh, a Bash script that prints its arguments in reverse order, one per line.",
+                       shell: "[ \"$(bash backwards.sh 'a b' c d | tr '\\n' '|')\" = 'd|c|a b|' ]", needs: "bash"),
+            solution: ["backwards.sh": "#!/bin/bash\nfor ((i = $#; i > 0; i--)); do\n  echo \"${!i}\"\ndone\n"]),
+    Checked(task: Case(name: "fresh Python to Ruby", files: ["area.py": "def area(w, h):\n    return w * h\n"], prompt: "Rewrite area.py in Ruby and save it as area.rb. Keep area.py.",
+                       shell: "ruby -e \"require './area'; exit(area(3, 4)==12)\" && python3 -c 'from area import area; assert area(2, 3) == 6'", needs: "ruby"),
+            solution: ["area.rb": "def area(w, h)\n  w * h\nend\n"]),
+    Checked(task: Case(name: "fresh Python to JavaScript", files: ["total.py": "def total(prices, tax):\n    return sum(prices) * (1 + tax)\n"], prompt: "Translate total.py to JavaScript: create total.js that exports total with module.exports.",
+                       shell: "node -e \"const m=require('./total.js'); const f=m.total??m; if(f([10,20],0.5)!==45) process.exit(1)\" && test -f total.py", needs: "node"),
+            solution: ["total.js": "function total(prices, tax) {\n  return prices.reduce((a, b) => a + b, 0) * (1 + tax);\n}\n\nmodule.exports = { total };\n"]),
+    Checked(task: Case(name: "fresh project in Ruby", files: ["shapes.rb": "def area(w, h)\n  w * h\nend\n"], prompt: "Add a method perimeter(w, h) next to area. It returns the perimeter of a rectangle.",
+                       shell: "ruby -e \"require './shapes'; exit(area(3, 4)==12 && perimeter(3, 4)==14)\"", needs: "ruby"),
+            solution: ["shapes.rb": "def area(w, h)\n  w * h\nend\n\ndef perimeter(w, h)\n  2 * (w + h)\nend\n"]),
+    Checked(task: Case(name: "fresh project in Rust", files: ["lib.rs": "pub fn double(n: i64) -> i64 {\n    n * 2\n}\n"], prompt: "Add a public function square next to double.",
+                       shell: rust("assert_eq!(square(-3), 9); assert_eq!(double(4), 8);"), needs: "rustc"),
+            solution: ["lib.rs": "pub fn double(n: i64) -> i64 {\n    n * 2\n}\n\npub fn square(n: i64) -> i64 {\n    n * n\n}\n"]),
+    Checked(task: Case(name: "fresh Go new", prompt: "Create words.go in package main with a function CountWords(text string) map[string]int that counts how often each word separated by spaces occurs. Do not add a main function.",
+                       shell: "printf 'package main\\nfunc main() {\\n\\tm := CountWords(\"a b  a\")\\n\\tif m[\"a\"] != 2 || m[\"b\"] != 1 || len(m) != 2 || len(CountWords(\"\")) != 0 {\\n\\t\\tpanic(1)\\n\\t}\\n}\\n' > run.go; GOCACHE=\"$PWD/gc\" GOFLAGS=-mod=mod go run words.go run.go", needs: "go"),
+            solution: ["words.go": "package main\n\nimport \"strings\"\n\nfunc CountWords(text string) map[string]int {\n\tcounts := map[string]int{}\n\tfor _, word := range strings.Fields(text) {\n\t\tcounts[word]++\n\t}\n\treturn counts\n}\n"]),
+    Checked(task: Case(name: "fresh Go add", files: ["stats.go": "package main\n\nfunc Total(xs []int) int {\n\tsum := 0\n\tfor _, x := range xs {\n\t\tsum += x\n\t}\n\treturn sum\n}\n"], prompt: "Add a function Average(xs []int) (float64, error) to stats.go. It returns an error for an empty slice.",
+                       shell: "printf 'package main\\nfunc main() {\\n\\ta, err := Average([]int{1, 2})\\n\\t_, none := Average(nil)\\n\\tif a != 1.5 || err != nil || none == nil || Total([]int{1, 2}) != 3 {\\n\\t\\tpanic(1)\\n\\t}\\n}\\n' > run.go; GOCACHE=\"$PWD/gc\" go run stats.go run.go", needs: "go"),
+            solution: ["stats.go": "package main\n\nimport \"errors\"\n\nfunc Total(xs []int) int {\n\tsum := 0\n\tfor _, x := range xs {\n\t\tsum += x\n\t}\n\treturn sum\n}\n\nfunc Average(xs []int) (float64, error) {\n\tif len(xs) == 0 {\n\t\treturn 0, errors.New(\"no numbers\")\n\t}\n\treturn float64(Total(xs)) / float64(len(xs)), nil\n}\n"]),
+    Checked(task: Case(name: "fresh Java new", prompt: "Create Text.java with a public class Text and a public static method boolean isPalindrome(String text) that ignores upper and lower case.",
+                       shell: "printf 'public class Run { public static void main(String[] a) { if (!Text.isPalindrome(\"Anna\") || Text.isPalindrome(\"ab\") || !Text.isPalindrome(\"\")) System.exit(1); } }' > Run.java; \(javaTools)/javac Text.java Run.java && \(javaTools)/java Run", needs: "\(javaTools)/javac"),
+            solution: ["Text.java": "public class Text {\n    public static boolean isPalindrome(String text) {\n        String lower = text.toLowerCase();\n        return new StringBuilder(lower).reverse().toString().equals(lower);\n    }\n}\n"]),
+    Checked(task: Case(name: "fresh Java add", files: ["Cart.java": "import java.util.List;\n\npublic class Cart {\n    public static int total(List<Integer> prices) {\n        int sum = 0;\n        for (int price : prices) sum += price;\n        return sum;\n    }\n}\n"], prompt: "Add a public static method average(List<Integer> prices) to Cart.java. It returns a double, and 0 for an empty list.",
+                       shell: "printf 'import java.util.List; public class Run { public static void main(String[] a) { if (Cart.average(List.of(1, 2)) != 1.5 || Cart.average(List.of()) != 0 || Cart.total(List.of(1, 2)) != 3) System.exit(1); } }' > Run.java; \(javaTools)/javac Cart.java Run.java && \(javaTools)/java Run", needs: "\(javaTools)/javac"),
+            solution: ["Cart.java": "import java.util.List;\n\npublic class Cart {\n    public static int total(List<Integer> prices) {\n        int sum = 0;\n        for (int price : prices) sum += price;\n        return sum;\n    }\n\n    public static double average(List<Integer> prices) {\n        return prices.isEmpty() ? 0 : (double) total(prices) / prices.size();\n    }\n}\n"]),
+    Checked(task: Case(name: "fresh Kotlin new", prompt: "Create initials.kt with a function initials(name: String?): String that returns the first letters of the words in upper case, and an empty string for null.",
+                       shell: "printf 'fun main() { check(initials(\"ada lovelace\") == \"AL\"); check(initials(null) == \"\"); check(initials(\"bo\") == \"B\") }' > run.kt; kotlinc initials.kt run.kt -nowarn -d out.jar && \(javaTools)/java -cp \"out.jar:$(brew --prefix kotlin)/libexec/lib/kotlin-stdlib.jar\" RunKt", needs: "kotlinc"),
+            solution: ["initials.kt": "fun initials(name: String?): String =\n    name.orEmpty().split(\" \").filter { it.isNotEmpty() }.joinToString(\"\") { it.first().uppercase() }\n"]),
+    Checked(task: Case(name: "fresh Kotlin add", files: ["stats.kt": "fun total(xs: List<Int>): Int = xs.sum()\n"], prompt: "Add a function largest(xs: List<Int>): Int? to stats.kt. It returns null for an empty list.",
+                       shell: "printf 'fun main() { check(largest(listOf(-3, -1)) == -1); check(largest(listOf()) == null); check(total(listOf(1, 2)) == 3) }' > run.kt; kotlinc stats.kt run.kt -nowarn -d out.jar && \(javaTools)/java -cp \"out.jar:$(brew --prefix kotlin)/libexec/lib/kotlin-stdlib.jar\" RunKt", needs: "kotlinc"),
+            solution: ["stats.kt": "fun total(xs: List<Int>): Int = xs.sum()\n\nfun largest(xs: List<Int>): Int? = xs.maxOrNull()\n"]),
+    Checked(task: Case(name: "fresh C# new", prompt: "Create Temperature.cs with a public static class Temperature and a public static method double ToFahrenheit(double celsius).",
+                       shell: csharp("if (Temperature.ToFahrenheit(100) != 212 || Temperature.ToFahrenheit(-40) != -40) return 1; return 0;"), needs: "dotnet"),
+            solution: ["Temperature.cs": "public static class Temperature\n{\n    public static double ToFahrenheit(double celsius) => celsius * 9 / 5 + 32;\n}\n"]),
+    Checked(task: Case(name: "fresh C# add", files: ["Stats.cs": "using System.Collections.Generic;\nusing System.Linq;\n\npublic static class Stats\n{\n    public static int Total(List<int> xs)\n    {\n        return xs.Sum();\n    }\n}\n"], prompt: "Add a public static method Average(List<int> xs) to Stats in Stats.cs. It returns a double, and 0 for an empty list.",
+                       shell: csharp("if (Stats.Average(new() { 1, 2 }) != 1.5 || Stats.Average(new()) != 0 || Stats.Total(new() { 1, 2 }) != 3) return 1; return 0;"), needs: "dotnet"),
+            solution: ["Stats.cs": "using System.Collections.Generic;\nusing System.Linq;\n\npublic static class Stats\n{\n    public static int Total(List<int> xs)\n    {\n        return xs.Sum();\n    }\n\n    public static double Average(List<int> xs)\n    {\n        return xs.Count == 0 ? 0 : (double)Total(xs) / xs.Count;\n    }\n}\n"]),
+]
+
+/// Homebrew does not link Java, and macOS has a stand-in that only shows a message.
+private let javaTools = "/opt/homebrew/opt/openjdk/bin"
+
+/// Compiles the C# files of the folder with `code` as the main program. Calls the compiler
+/// itself: `dotnet run` waits 25 seconds for a server that the sandbox does not allow.
+/// The global usings are those of a normal new project.
+private func csharp(_ code: String) -> String {
+    """
+    printf '%s' 'global using System; global using System.Collections.Generic; global using System.Linq; \(code)' > Run.cs
+    root=/opt/homebrew/opt/dotnet/libexec; refs=($root/packs/Microsoft.NETCore.App.Ref/*/ref/*/*.dll); version=$(ls $root/shared/Microsoft.NETCore.App | tail -1)
+    export DOTNET_CLI_HOME="$PWD" DOTNET_CLI_TELEMETRY_OPTOUT=1
+    dotnet $root/sdk/*/Roslyn/bincore/csc.dll -nologo -out:run.dll ${refs/#/-r:} *.cs || exit 1
+    printf '{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"%s"}}}' $version > run.runtimeconfig.json
+    dotnet run.dll
+    """
+}
+
 // MARK: Data analytics
 
 struct Analysis {
@@ -275,7 +357,7 @@ private func holds(_ task: Case, in folder: URL) throws -> Bool {
 func proveFields() throws -> Bool {
     var sound = true
     func report(_ ok: Bool, _ name: String, _ detail: String = "") { sound = sound && ok; print("\(ok ? "pass" : "FAIL")  \(name)\(detail)") }
-    for item in gisTasks + polyglotTasks {
+    for item in gisTasks + polyglotTasks + freshTasks {
         if let needs = item.task.needs, try !passesShell("command -v \(needs)", in: FileManager.default.temporaryDirectory) { print("skip  \(item.task.name): \(needs) is not installed"); continue }
         let wrong = try newFolder(item.task.files), right = try newFolder(item.task.files.merging(item.solution) { $1 })
         defer { for folder in [wrong, right] { try? FileManager.default.removeItem(at: folder) } }
@@ -298,14 +380,17 @@ func proveFields() throws -> Bool {
 @MainActor private func ask(_ prompt: String, in folder: URL, seconds: Int) async throws -> (reply: String, trace: String, seconds: Double) {
     let model = SystemLanguageModel.default, toolbox = Toolbox(workspace: try Workspace(root: folder.path), ui: AutoApprover(live: trace), launch: noteOpening)
     let agent = Agent(model: model, tools: toolbox.tools, instructions: codingInstructions, contextSize: model.contextSize) { try await model.tokenCount(for: $0) }
-    let plugin = PluginStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("none")).best(for: prompt), message = plugin?.added(to: prompt) ?? prompt
-    if trace { print("      plugin: \(plugin?.name ?? "none")") }
     await toolbox.beginRequest(prompt, mayRemove: asksToRemove(prompt))
+    let plugin = PluginStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("none")).best(for: prompt, imports: await toolbox.importsInNamedFiles()), message = plugin?.added(to: prompt) ?? prompt
+    let onlyFacts = plugin != nil ? await toolbox.needsOnlyFacts() : false
+    if trace { print("      plugin: \(plugin?.name ?? "none")\(onlyFacts ? ", without tools" : "")") }
     let reply = Mutex(""), begun = Date.now
-    let work = Task.detached { try await agent.send(message, start: await toolbox.firstPart(), resume: { await toolbox.resume(interrupted: $0) }) { text in reply.withLock { $0 += text } } }
+    let work = Task.detached { try await agent.send(message, start: await toolbox.firstPart(), withoutTools: onlyFacts, resume: { await toolbox.resume(interrupted: $0) }) { text in reply.withLock { $0 += text } } }
     let limit = Task.detached { try await Task.sleep(for: .seconds(seconds)); work.cancel() }
     if let error = await work.result.failure { reply.withLock { $0 += " ERROR \(error)" } }
     limit.cancel()
+    // The note the app adds below a reply that does not match the data.
+    if let note = await toolbox.dataNote(for: reply.withLock { $0 }) { reply.withLock { $0 += "\n[app] " + note } }
     return (reply.withLock { $0 }, lastTurn(of: await agent.transcript), Date.now.timeIntervalSince(begun))
 }
 
@@ -342,10 +427,12 @@ func proveFields() throws -> Bool {
         }
         let controls = gisQuestions.filter(\.control).count
         print("gis questions \(right[false]!)/\(gisQuestions.count - controls), not in notes \(right[true]!)/\(controls)")
-    case "polyglot": try await run(polyglotTasks, "polyglot")
+    case "polyglot":
+        try await run(polyglotTasks, "polyglot")
+        try await run(freshTasks, "polyglot fresh")
     case "analytics":
         let data = Analytics()
-        var right = 0
+        var right = 0, noted = 0
         for item in data.questions {
             // A fresh copy each time: one question must not spoil the next.
             let folder = try newFolder()
@@ -354,10 +441,11 @@ func proveFields() throws -> Bool {
             let before = contents(folder)
             let result = try await ask(item.ask, in: folder, seconds: 60), same = contents(folder) == before, ok = item.accepts(result.reply) && same
             if ok { right += 1 }
+            if ok, let model = result.reply.components(separatedBy: "\n[app] ").first, !item.accepts(model) { noted += 1 }
             if trace { print(result.trace) }
             print(String(format: "%4.1fs ", result.seconds) + "\(ok ? "pass" : "FAIL")  analytics: \(item.ask)\(ok ? "" : " (\(item.name ?? "\(item.answer!)"))")\(same ? "" : " CHANGED A FILE") <- \(result.reply.replacing("\n", with: " ").prefix(200))")
         }
-        print("analytics \(right)/\(data.questions.count)")
+        print("analytics \(right)/\(data.questions.count), \(noted) of them only through the app's note")
     default: break
     }
 }

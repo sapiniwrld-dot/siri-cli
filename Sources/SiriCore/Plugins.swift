@@ -76,9 +76,9 @@ public struct PluginStore: Sendable {
         try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
     }
 
-    /// The plugin that fits a message best, if any.
-    public func best(for message: String) -> Plugin? {
-        all.map { ($0, $0.matches(in: message)) }.filter { $0.1 > 0 }.max { $0.1 < $1.1 }?.0
+    /// The plugin that fits a message best, if any. A library that a named file imports says more than the words of the message.
+    public func best(for message: String, imports: [String] = []) -> Plugin? {
+        all.first { plugin in imports.contains { plugin.keywords.contains($0.lowercased()) } } ?? all.map { ($0, $0.matches(in: message)) }.filter { $0.1 > 0 }.max { $0.1 < $1.1 }?.0
     }
 }
 
@@ -141,4 +141,62 @@ let builtInPlugins = [
     - "Permission denied (publickey)": wrong user or key; look with `ssh -v`. A changed host key warning: find out why before removing the old key.
     - Only connect to computers you own or have permission to use.
     """, builtIn: true),
+    // From Esri's documentation (ArcGIS Pro, REST API, Python API) and RFC 7946, read on
+    // 2027-01-02. Nothing here was run in ArcGIS; docs/HANDOFF.md says what was tested.
+    // Two plugins, because facts about maps got mixed into ArcPy scripts.
+    Plugin(name: "gis", description: "ArcGIS, projections, GeoJSON, feature services, map formulas", keywords: ["gis", "arcgis", "esri", "geojson", "shapefile", "geodatabase", "geopackage", "qgis", "wkid", "epsg", "projection", "coordinate system", "utm", "mercator", "wgs 84", "wgs84", "nad83", "nad 1983", "haversine", "spatial join", "feature service", "exceededtransferlimit"], text: """
+    These are general facts. Answer questions from them; do not search the project for them.
+    - Define Projection only corrects the label of data whose coordinate system is unknown or wrong; coordinates stay. Project computes new coordinates in another system and writes a new dataset.
+    - WKIDs: 4326 is WGS 84 in degrees, 3857 (old 102100) Web Mercator, 26901 to 26923 NAD 1983 UTM zones 1N to 23N, 32601 to 32660 WGS 84 UTM north.
+    - Web Mercator enlarges areas far from the equator. Compare areas in an equal-area projection (Albers, Mollweide), measure distances locally in UTM or geodesically.
+    - Spatial Join: JOIN_ONE_TO_ONE keeps one row per target, JOIN_ONE_TO_MANY makes a row for every match.
+    - ArcPy comes only with ArcGIS Pro (Windows) or ArcGIS Server, not on a Mac. On a Mac: `pip install arcgis`, the ArcGIS API for Python, for web maps and services.
+    - Esri JSON polygon: outer rings are clockwise, holes counterclockwise.
+    - GeoJSON coordinates are [longitude, latitude], longitude first.
+    - Feature service query: where, outFields, outSR, resultOffset, f=geojson. The response property exceededTransferLimit is true when there are more records. Page size says nothing. Loop:
+      if not page.get("exceededTransferLimit"):
+          return features
+    - Esri JSON point to GeoJSON Feature:
+      g = feature["geometry"]
+      {"type": "Feature", "properties": feature["attributes"], "geometry": {"type": "Point", "coordinates": [g["x"], g["y"]]}}
+    - Python formulas, in degrees. Each needs `import math` at the top of the file:
+      zone = math.floor((lon + 180) / 6) + 1
+      x = 6378137 * math.radians(lon)
+      y = 6378137 * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+      math.sin and math.cos need math.radians(degrees) first.
+    """, builtIn: true),
+    Plugin(name: "arcpy", description: "ArcPy scripts: projecting, buffers, joins, cursors", keywords: ["arcpy", "search cursor", "searchcursor", "update cursor", "updatecursor", "feature class"], text: """
+    These are general facts. Answer questions from them; do not search the project for them. Use only the line that fits.
+    - Every script starts with `import arcpy`. ArcPy comes only with ArcGIS Pro (Windows) or ArcGIS Server, not on a Mac, so a script can not be tested here.
+    - Only to convert coordinates into another system, as a new dataset. DefineProjection just changes the label and converts nothing, so use Project in its place:
+      arcpy.management.Project("in", "out", arcpy.SpatialReference(4326))
+    - Buffer, directly on the data, without Project first. GEODESIC is right for large areas, PLANAR is the default:
+      arcpy.analysis.Buffer("in", "out", "100 Meters", method="GEODESIC")
+    - Join by location. JOIN_ONE_TO_MANY makes a row for every match:
+      arcpy.analysis.SpatialJoin("targets", "joins", "out", "JOIN_ONE_TO_MANY", "KEEP_COMMON", match_option="WITHIN")
+    - Read rows. List only the fields you need:
+      with arcpy.da.SearchCursor("in", ["NAME"], "HEIGHT > 500") as cursor:
+          for row in cursor:
+              print(row[0])
+    - Change rows. Nothing is saved without updateRow:
+      with arcpy.da.UpdateCursor("in", ["A", "B"]) as cursor:
+          for row in cursor:
+              row[1] = row[0] * 2
+              cursor.updateRow(row)
+    - The field token SHAPE@XY gives only the x and y of a point. SHAPE@ gives the whole geometry and is slower.
+    """, builtIn: true),
 ]
+
+/// Whether a message asks for a general fact and nothing about the project. With the
+/// fitting notes at hand, the model otherwise searched the project until time ran out.
+/// Unsure means no. `files` are the project's files.
+func asksForFact(_ request: String, files: [String]) -> Bool {
+    let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.hasSuffix("?"), !text.contains(/^(?:please|(?:can|could|would|will) (?:you|we))\b/.ignoresCase()),
+          !text.contains(/\b(?:this|these|our|we|here|do i|did i|i use|project|repo\w*|codebase|code|apps?|scripts?|folder|files?|config\w*|settings|tests?|functions?|class|variables?)\b/.ignoresCase()) else { return false }
+    let words = Set(text.lowercased().split { !($0.isLetter || $0.isNumber || "._-".contains($0)) }.map(String.init))
+    return !files.contains { file in
+        let name = (file as NSString).lastPathComponent.lowercased(), stem = (name as NSString).deletingPathExtension
+        return words.contains(name) || stem.count > 2 && words.contains(stem)
+    }
+}

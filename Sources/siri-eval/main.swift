@@ -156,6 +156,7 @@ let loops: [Loop] = [
 
 setvbuf(stdout, nil, _IOLBF, 0)
 // SIRI_EVAL_ONLY="text" runs only the tasks whose name contains it.
+// SIRI_EVAL_SKIP=data leaves that group out of a whole run.
 // SIRI_EVAL_TRACE=1 also prints tool calls and replies: always for chats
 // and test loops, and for the small tasks that fail.
 let trace = ProcessInfo.processInfo.environment["SIRI_EVAL_TRACE"] != nil
@@ -459,7 +460,7 @@ if only.map({ "wide".contains($0) || $0.hasPrefix("wide") }) ?? true {
     print("wide \(right)/\(ran)")
 }
 // Questions about data. The answers need arithmetic over many rows.
-if only.map({ "data".contains($0) }) ?? true {
+if only.map({ "data".contains($0) }) ?? (ProcessInfo.processInfo.environment["SIRI_EVAL_SKIP"] != "data") {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("siri-eval-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

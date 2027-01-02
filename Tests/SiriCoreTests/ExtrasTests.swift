@@ -96,7 +96,8 @@ private func repository() throws -> (Sandbox, Git) {
 @Test func builtInPluginsFitAndMatch() {
     let store = PluginStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("no-plugins"))
     #expect(builtInPlugins.allSatisfy { $0.text.count <= Plugin.maxText })
-    for (message, name) in [("What is a subnet?", "networking"), ("Set up AWS Lambda", "cloud"), ("how do i ssh into my mac", "remote-access"), ("Draw the architecture", "architecture")] {
+    for (message, name) in [("What is a subnet?", "networking"), ("Set up AWS Lambda", "cloud"), ("how do i ssh into my mac", "remote-access"), ("Draw the architecture", "architecture"),
+                            ("Write an ArcPy script that buffers wells", "arcpy"), ("Is GeoJSON longitude first?", "gis"), ("Which UTM zone is Oslo in?", "gis")] {
         #expect(store.best(for: message)?.name == name)
     }
     #expect(store.best(for: "Import the report and support tabs") == nil) // no match inside words
@@ -125,4 +126,22 @@ private func repository() throws -> (Sandbox, Git) {
 @Test func newsFollowsTheMessage() {
     #expect(withNews([], "hi") == "hi")
     #expect(withNews(["the tests passed"], "hi") == "hi\n\n[Since your last reply: the tests passed]")
+}
+
+@Test func theLibraryInAFilePicksThePlugin() {
+    let store = PluginStore(folder: FileManager.default.temporaryDirectory.appendingPathComponent("no-plugins"))
+    #expect(store.best(for: "DENSITY stays 0. Fix density.py", imports: ["os", "arcpy"])?.name == "arcpy")
+    #expect(store.best(for: "Convert roads.py to UTM", imports: ["arcpy"])?.name == "arcpy") // closer than "UTM"
+    #expect(store.best(for: "Which UTM zone is Oslo in?", imports: [])?.name == "gis")
+}
+
+/// Such questions are answered from the notes, without looking through the project.
+@Test func factQuestionsDoNotNeedTheProject() {
+    for question in ["Can I run ArcPy on my Mac?", "In GeoJSON, which coordinate comes first?", "Which field token gives x and y in an arcpy.da.SearchCursor?", "What is a subnet?"] {
+        #expect(asksForFact(question, files: ["notes.txt", "app/main.py"]), "\(question)")
+    }
+    for question in ["Which port does my app use?", "What does this project deploy to AWS?", "Is notes.txt about GeoJSON?", "What does main do with the subnet?", "Which coordinate system do we use here?",
+                     "Where is the subnet set in our code?", "Create a GeoJSON file", "Which subnet is in the config?", "Fix the subnet"] {
+        #expect(!asksForFact(question, files: ["notes.txt", "app/main.py"]), "\(question)")
+    }
 }

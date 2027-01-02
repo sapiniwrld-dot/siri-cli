@@ -328,7 +328,7 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(ui.asked.withLock { $0.isEmpty })
     // Third time: asks even in Auto mode, with a warning.
     #expect(await tools.editFile("stats.py", oldText: code, newText: "def largest(xs):\n    return max(xs)\n") == Toolbox.refusal)
-    #expect(ui.preview.withLock { $0.last?.text.contains("removes average") == true })
+    #expect(ui.preview.withLock { $0.last?.text.contains("keeps average") == true })
     #expect(box.get("stats.py") == code)
     // Keeping the function is fine, and so is a new request.
     #expect(await tools.writeFile("stats.py", content: code + "\ndef largest(xs):\n    return max(xs)\n") == "Edited.")
@@ -819,14 +819,16 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     #expect(await tools.readFile("a.py", startLine: nil) == "x = 4")
 }
 
-@Test func aWholeSwiftFunctionCannotReplaceOnlyItsBody() async throws {
-    let box = try Sandbox(), tools = try box.toolbox()
-    let source = "func twice(_ n: Int) -> Int { n + 2 }\n"
-    try box.put("value.swift", source)
+/// It must never end up inside itself. It used to be sent back with the exact text to
+/// use, but the model often repeated the same call. The user still approves the change.
+@Test func aWholeSwiftFunctionNeverEndsUpInsideItself() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    try box.put("value.swift", "func twice(_ n: Int) -> Int { n + 2 }\n")
     _ = await tools.readFile("value.swift", startLine: nil)
-    let result = await tools.editFile("value.swift", oldText: "n + 2", newText: "func twice(_ n: Int) -> Int { return n * 2 }")
-    #expect(result.contains("not applied"))
-    #expect(box.get("value.swift") == source)
+    #expect(await tools.editFile("value.swift", oldText: "n + 2", newText: "func twice(_ n: Int) -> Int { return n * 2 }") == "Edited.")
+    #expect(box.get("value.swift") == "func twice(_ n: Int) -> Int { return n * 2 }\n")
+    #expect(ui.asked.withLock { $0.count } == 1)
+    #expect(ui.preview.withLock { $0.map(\.text) }.contains { $0.hasPrefix("-") && $0.contains("n + 2 }") })
 }
 
 @Test func explicitFileRequestsGetOneRetry() async throws {
@@ -873,4 +875,168 @@ func syntaxIsChecked(name: String, good: String, bad: String) {
     let box = try Sandbox(), tools = try box.toolbox()
     await tools.beginRequest("Create a Markdown file with a checklist without checkboxes.")
     #expect(await tools.writeFile("list.md", content: "- Water\n- Map\n") == "Created.")
+}
+
+/// A whole function sent in place of one of its lines means the whole function.
+@Test(arguments: [
+    ("a.rs", "pub fn double(n: i32) -> i32 { n + 2 }\n", "n + 2", "pub fn double(n: i32) -> i32 { n * 2 }", "pub fn double(n: i32) -> i32 { n * 2 }\n"),
+    ("a.cpp", "int twice(int n) { return n + 2; }\n", "return n + 2;", "int twice(int n) { return 2 * n; }", "int twice(int n) { return 2 * n; }\n"),
+    ("a.rb", "def one\n  1\nend\n\ndef twice(n)\n  n + 2\nend\n", "n + 2", "def twice(n)\n  n * 2\nend", "def one\n  1\nend\n\ndef twice(n)\n  n * 2\nend\n"),
+    ("a.swift", "func twice(_ n: Int) -> Int { n + 2 }\n", "n + 2", "func twice(_ n: Int) -> Int { n * 2 }", "func twice(_ n: Int) -> Int { n * 2 }\n"),
+    ("a.js", "function f(a) {\n  if (a) {\n    return 1;\n  }\n  return 2;\n}\nf(1);\n", "  return 2;", "function f(a) {\n  return 3;\n}", "function f(a) {\n  return 3;\n}\nf(1);\n"),
+    ("a.py", "class A:\n    def f(self):\n        return 1\n\n    def g(self):\n        return 2\n", "return 1", "def f(self):\n    return 3", "class A:\n    def f(self):\n        return 3\n\n    def g(self):\n        return 2\n"),
+    ("a.java", "class A {\n    int f(int n) {\n        return n;\n    }\n}\n", "return n;", "    int f(int n) {\n        return -n;\n    }", "class A {\n    int f(int n) {\n        return -n;\n    }\n}\n"),
+])
+func aWholeFunctionReplacesItself(name: String, before: String, oldText: String, newText: String, after: String) async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put(name, before)
+    await tools.beginRequest("Fix \(name)")
+    _ = await tools.readFile(name, startLine: nil)
+    #expect(await tools.editFile(name, oldText: oldText, newText: newText) == "Edited.")
+    #expect(box.get(name) == after)
+}
+
+@Test func otherEditsInsideAFunctionStayAsTheyAre() {
+    let code = "int f(int n) {\n    return n;\n}\n"
+    #expect(wholeDefinition(in: code, oldText: "return n;", newText: "return -n;") == nil)
+    #expect(wholeDefinition(in: code, oldText: "return n;", newText: "int g(int n) {\n    return n;\n}") == nil) // another function
+    #expect(wholeDefinition(in: code, oldText: "return n;", newText: "int f(int n) {\n    return -n;") == nil) // not complete
+    #expect(wholeDefinition(in: code, oldText: "int f(int n) {", newText: "int f(int n) { // x") == nil)
+    #expect(wholeDefinition(in: code + code, oldText: "return n;", newText: "int f(int n) {\n    return -n;\n}") == nil) // not clear which
+    #expect(wholeDefinition(in: "if (a) { b(); }", oldText: "b();", newText: "if (a) { c(); }") == nil)
+}
+
+@Test func rustIsCompiledAndTypeScriptIsParsed() {
+    func found(_ tool: String) -> Bool { (try? runTool(tool)) == true }
+    if found("rustc") {
+        #expect(syntaxProblem(in: "pub fn a(xs: &[i32]) -> Option<i32> { xs.iter().copied().max() }\n", name: "a.rs") == nil)
+        #expect(syntaxProblem(in: "pub fn a(xs: &[i32]) -> Option<i32> { xs.max() }\n", name: "a.rs")?.contains("E0") == true)
+        #expect(syntaxProblem(in: "pub fn a() -> i32 { 1\n", name: "a.rs") != nil)
+        #expect(syntaxProblem(in: "fn main() { println!(\"hi\"); }\n", name: "main.rs") == nil)
+        // Other crates and files can not be seen from here, so they are not errors.
+        #expect(syntaxProblem(in: "use serde::Serialize;\n#[derive(Serialize)]\npub struct A { pub b: i32 }\n", name: "a.rs") == nil)
+        #expect(syntaxProblem(in: "mod other;\npub fn a() -> i32 { other::b() }\n", name: "a.rs") == nil)
+    }
+    if found("node") {
+        #expect(syntaxProblem(in: "export function f(x: number): number { return x; }\n", name: "a.ts") == nil)
+        #expect(syntaxProblem(in: "export function f(x: number: number { return x; }\n", name: "a.ts") != nil)
+        #expect(syntaxProblem(in: "enum A { B }\nexport const a = A.B;\n", name: "a.ts") == nil) // correct, though Node can not run it
+    }
+}
+
+private func runTool(_ name: String) throws -> Bool {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = [name, "--version"]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus == 0
+}
+
+@Test func pythonNamesThatDoNotExistAreSentBackOnce() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    await tools.beginRequest("Create a.py")
+    let bad = "def zone(lon):\n    return floor(lon)\n"
+    let back = await tools.writeFile("a.py", content: bad)
+    #expect(back.contains("floor") && back.contains("import") && box.get("a.py") == nil)
+    #expect(await tools.writeFile("a.py", content: bad) == "Created.") // only a hint, so it may insist
+    #expect(await tools.writeFile("b.py", content: "import math\n\ndef zone(lon):\n    return math.floor(lon)\n") == "Created.")
+}
+
+@Test func onlyReallyUnknownPythonNamesCount() {
+    #expect(undefinedNames(in: "import arcpy\nx = arcpy.da\n") == [])
+    #expect(undefinedNames(in: "def f(t):\n    with arcpy.da.SearchCursor(t) as c:\n        return [r for r in c]\n") == ["arcpy"])
+    #expect(undefinedNames(in: "from math import *\nprint(floor(1.5))\n") == []) // can not be known
+    #expect(undefinedNames(in: "class A:\n    b = 1\n    def c(self, *d, **e):\n        global f\n        f = [g for g in d if (h := g)]\n        return f, h, __file__, len(e)\ntry:\n    import json as j\nexcept ImportError as k:\n    print(k)\nmatch j:\n    case [l, *m]: print(l, m)\n    case {**n}: print(n)\n") == [])
+    #expect(undefinedNames(in: "def (") == [])
+}
+
+@Test func aWholeFileSentForOneLineReplacesTheFile() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    let old = "import math\n\ndef f(a):\n    \"\"\"Sine.\"\"\"\n    return math.sin(a)\n", new = "import math\n\ndef f(a):\n    \"\"\"Sine of degrees.\"\"\"\n    return math.sin(math.radians(a))\n"
+    try box.put("a.py", old)
+    await tools.beginRequest("f in a.py needs degrees. Fix it.")
+    _ = await tools.readFile("a.py", startLine: nil)
+    #expect(await tools.editFile("a.py", oldText: "Sine.", newText: new) == "Edited.")
+    #expect(box.get("a.py") == new)
+    #expect(!isWholeFile(new, of: old + "\nprint(f(1))\n")) // would lose the last line
+    #expect(!isWholeFile("import math\nx = 1", of: old))
+}
+
+/// Sent back twice, the model still replaces the old functions. Then they are kept.
+@Test func functionsTheModelKeepsDroppingStay() async throws {
+    let box = try Sandbox(), ui = FakeUI(), tools = try box.toolbox(ui)
+    let old = "def total(xs):\n    return sum(xs)\n", new = "def largest(xs):\n    return max(xs)\n"
+    try box.put("a.py", old)
+    await tools.beginRequest("Add a function largest to a.py")
+    _ = await tools.readFile("a.py", startLine: nil)
+    #expect(await tools.writeFile("a.py", content: new).contains("would delete total"))
+    #expect(await tools.writeFile("a.py", content: new).contains("would delete total"))
+    #expect(await tools.editFile("a.py", oldText: "def total(xs):\n    return sum(xs)", newText: "def largest(xs):\n    return max(xs)").hasPrefix("Edited."))
+    #expect(box.get("a.py") == old + "\n" + new)
+    #expect(ui.asked.withLock { $0.count } == 1)
+}
+
+@Test func importsOfNamedFilesAreFound() async throws {
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("density.py", "import arcpy, os.path\nfrom json import load\n")
+    try box.put("other.py", "import boto3\n")
+    await tools.beginRequest("fill in density.py does nothing. Fix it.")
+    #expect(await tools.importsInNamedFiles() == ["arcpy", "os", "json"])
+    await tools.beginRequest("What is a subnet?")
+    #expect(await tools.importsInNamedFiles() == [])
+}
+
+@Test func aFunctionThatCanNotBeKeptIsWarnedAbout() async throws {
+    let box = try Sandbox(), ui = FakeUI(answer: false), tools = try box.toolbox(ui, mode: .auto)
+    let code = "{\ndef average(xs):\n    return 1\n" // broken from the start, so joining can not be checked
+    try box.put("stats.py", code)
+    _ = await tools.readFile("stats.py", startLine: nil)
+    for _ in 1...2 { #expect(await tools.writeFile("stats.py", content: "def largest(xs):\n    return max(xs)\n").hasPrefix("Error:")) }
+    #expect(await tools.writeFile("stats.py", content: "def largest(xs):\n    return max(xs)\n") == Toolbox.refusal)
+    #expect(ui.preview.withLock { $0.last?.text.contains("removes average") == true })
+    #expect(box.get("stats.py") == code)
+}
+
+@Test func lostFunctionsAreFoundInMoreLanguages() {
+    #expect(lostDefinitions(from: "size_t length(const char *s) {\n    return 1;\n}\n", to: "int count_char(const char *s, char c) {\n    return 2;\n}\n") == ["length"])
+    #expect(lostDefinitions(from: "    public static int Total(List<int> xs)\n    {\n        return 1;\n    }\n", to: "") == ["Total"]) // C# puts the brace below
+    #expect(lostDefinitions(from: "fun total(xs: List<Int>): Int = xs.sum()\n", to: "") == ["total"])
+    #expect(lostDefinitions(from: "func (s *Stack) Push(x int) {\n\ts.x = x\n}\n", to: "") == ["Push"])
+    #expect(lostDefinitions(from: "sub shout { my ($s) = @_; return uc $s; }\n", to: "") == ["shout"])
+    for line in ["if (a) {", "} else if (b) {", "else if (b) {", "return f(x);", "for (int i = 0; i < 3; i++) {", "while (x) {", "items.forEach(item => {", "await run(x) {"] {
+        #expect(lostDefinitions(from: line + "\n  x\n}\n", to: "").isEmpty, "\(line)")
+    }
+}
+
+@Test func headersAndGoAreChecked() {
+    if installed("clang") {
+        #expect(syntaxProblem(in: "#include <std::vector>\nint f();\n", name: "a.hpp") != nil)
+        #expect(syntaxProblem(in: "#pragma once\n#include <vector>\ninline int f(const std::vector<int>& x) { return 1; }\n", name: "a.hpp") == nil)
+        // Files of the project are not there during the check.
+        #expect(syntaxProblem(in: "#include \"other.h\"\nint f(Other o);\n", name: "a.c") == nil)
+    }
+    if installed("gofmt") {
+        #expect(syntaxProblem(in: "package main\nfunc f() { x := a ? b : c }\n", name: "a.go") != nil)
+        #expect(syntaxProblem(in: "package main\n\nfunc f() int { return 1 }\n", name: "a.go") == nil)
+    }
+}
+
+/// Only the last module.exports counts, so the first functions were lost to other files.
+@Test func exportsAreJoined() async throws {
+    #expect(joinedExports("function a() {}\nmodule.exports = { a };\n\nfunction b() {}\nmodule.exports = { b };\n") == "function a() {}\n\nfunction b() {}\nmodule.exports = { a, b };\n")
+    #expect(joinedExports("module.exports = { a, c: d };\nfunction b() {}\nmodule.exports = b;\n") == "function b() {}\nmodule.exports = { a, c: d, b };\n")
+    for same in ["module.exports = { a };\n", "const x = 1;\n", "module.exports = make();\nmodule.exports = { a };\n"] { #expect(joinedExports(same) == same) }
+    let box = try Sandbox(), tools = try box.toolbox()
+    try box.put("l.js", "function a() {}\n\nmodule.exports = { a };\n")
+    await tools.beginRequest("Add b to l.js")
+    _ = await tools.readFile("l.js", startLine: nil)
+    _ = await tools.writeFile("l.js", content: "function a() {}\n\nmodule.exports = { a };\nfunction b() {}\n\nmodule.exports = { b };\n")
+    #expect(box.get("l.js")?.contains("module.exports = { a, b };") == true)
+}
+
+private func installed(_ name: String) -> Bool {
+    (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(name)") }
 }

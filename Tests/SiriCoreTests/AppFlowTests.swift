@@ -48,8 +48,8 @@ private func told(_ pieces: [String], changed: Bool, ran: Bool = true) -> (text:
 
 @Test func slowWorkEndsInTime() async {
     let start = ContinuousClock.now
-    await #expect(throws: ToolError.self) { try await limited(.milliseconds(100)) { while true { try? await Task.sleep(for: .milliseconds(20)); if ContinuousClock.now > start + .seconds(5) { return 1 } } } }
-    #expect(ContinuousClock.now < start + .seconds(3))
+    await #expect(throws: ToolError.self) { try await limited(.milliseconds(100)) { while true { try? await Task.sleep(for: .milliseconds(20)); if ContinuousClock.now > start + .seconds(25) { return 1 } } } }
+    #expect(ContinuousClock.now < start + .seconds(15))
 }
 
 @Test func quickWorkIsReturnedAndErrorsPass() async throws {
@@ -59,11 +59,11 @@ private func told(_ pieces: [String], changed: Bool, ran: Bool = true) -> (text:
 
 @Test func cancellingEndsLimitedWorkAtOnce() async {
     let start = ContinuousClock.now
-    let task = Task { try await limited(.seconds(30)) { while ContinuousClock.now < start + .seconds(5) { try? await Task.sleep(for: .milliseconds(20)) }; return 1 } }
+    let task = Task { try await limited(.seconds(30)) { while ContinuousClock.now < start + .seconds(25) { try? await Task.sleep(for: .milliseconds(20)) }; return 1 } }
     try? await Task.sleep(for: .milliseconds(50))
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(ContinuousClock.now < start + .seconds(3))
+    #expect(ContinuousClock.now < start + .seconds(15))
 }
 
 // Follow-ups

@@ -55,10 +55,10 @@ public actor Agent {
     /// Makes room first when needed, so a chat can go on without end.
     /// When a big request fills the memory or uses up its tool calls, `resume`
     /// says how to go on in a fresh session. `start` is added to the first part only.
-    public func send(_ prompt: String, start: String? = nil, resume: @Sendable (_ interrupted: Bool) async -> Resume = { $0 ? .stop : .done }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
+    public func send(_ prompt: String, start: String? = nil, withoutTools: Bool = false, resume: @Sendable (_ interrupted: Bool) async -> Resume = { $0 ? .stop : .done }, onCompact: @Sendable () -> Void = {}, onText: @Sendable (String) -> Void) async throws {
         try await makeRoom(onCompact: onCompact)
         var before = session.transcript, message = prompt + (start.map { "\n\n" + $0 } ?? "")
-        let usesTools = await needsTools(prompt)
+        let usesTools = withoutTools ? false : await needsTools(prompt)
         for part in 0... {
             var full: (any Error)?
             do {
