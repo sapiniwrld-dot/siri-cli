@@ -188,6 +188,7 @@ if ProcessInfo.processInfo.environment["SIRI_EVAL_PROVE_SPEAKS"] != nil {
     }
     exit(failed ? 1 : 0)
 }
+if ProcessInfo.processInfo.environment["SIRI_EVAL_PROVE"] != nil { exit(try proveFields() ? 0 : 1) }
 let model = SystemLanguageModel.default
 guard model.isAvailable else { print("The on-device model is not available."); exit(1) }
 let instructions = try CommandLine.arguments.dropFirst().first.map { try String(contentsOfFile: $0, encoding: .utf8) } ?? codingInstructions
@@ -220,6 +221,7 @@ if only == nil || only == "memory" {
     print("\(extra != nil && extra?.replaces == nil ? "pass" : "FAIL")  memory: an unrelated fact replaces nothing -> \(extra?.text ?? "nothing")")
     print("memory \(right)/\(lessons.count + 2)")
 }
+if let only { try await runFields(only) }
 var languages = (passed: 0, total: 0)
 var passed = (coding: 0, other: 0), total = (coding: 0, other: 0)
 for task in tasks {

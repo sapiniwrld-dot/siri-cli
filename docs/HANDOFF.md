@@ -4,6 +4,22 @@
 
 > Continue in `~/Projects/siri-cli`. Read `AGENTS.md`, this handoff, and `docs/design.md`; check git status before changing anything, and never discard uncommitted work. The release from `383ba85` is installed. Approval choices use arrows or mouse, default No. File creation was measured with `SIRI_EVAL_ONLY=autoname`: the final comparison was 8/12 before and 9/12 after; Markdown improved 0/3 to 3/3, but two text runs had an extra comma and one JSON run missed its extension. Review the traces in `/private/tmp/siri-autoname-*` if present. Fix those only if measurements show improvement, without weakening approval and path safety. Also pending: the file path race, wider Swift type checking, short replies, automatic command input and code editing. Clarify the intended editor and command workflow. Use `caffeinate -i`, keep the lid open, run one eval at a time, repeat INVALID runs, and build nothing during an eval. Tests first for tools, paths and approvals; fakes only in unit tests. After each working step update this handoff, review for private data, commit and push. No third-party dependencies or Apple `fm`.
 
+## GIS, languages and analytics (started 2027-01-02)
+
+**What is on this Mac.** No ArcGIS: no ArcGIS Pro (Windows only), no `arcpy`, no `arcgis` package, and no GDAL, PROJ, QGIS, GeoPandas or Shapely. Compilers and parsers for languages: Python, Node (runs TypeScript, does not check its types), Rust, Swift, C, C++, Ruby, Perl, Bash, SQLite. Missing: Go, Java, PHP, R, Kotlin, `tsc`.
+
+**New checks** in `Sources/siri-eval/fields.swift`, kept out of the older scores. `SIRI_EVAL_PROVE=1 .build/release/siri-eval` tries all 50 without the model: each rejects the wrong answer and accepts the right one, and every analytics answer is worked out twice (Swift and Python).
+- `SIRI_EVAL_ONLY=gis`: 6 GIS tasks that are really run with Python, 4 ArcPy scripts and 14 questions. **The ArcPy scripts run against a stand-in that only records the calls.** A pass means the right tools with the right values according to Esri's documentation, not that it works in ArcGIS.
+- `SIRI_EVAL_ONLY=polyglot`: 12 tasks that write code in 10 languages; `speaks` mostly fixes one operator.
+- `SIRI_EVAL_ONLY=analytics`: 14 questions with filters, groups, sums, averages, dates and joins.
+
+**First run, agent unchanged:** gis tasks 4/10, gis questions 2/12 and 1/2 that the notes will not cover, polyglot 6/12. Analytics showed 2/14, but that score is wrong: one question changed a data file and the check then failed all later ones. Each question now gets fresh files. `speaks` 11, 10, 10 of 12 and `data` 8, 7, 8 of 8. None INVALID.
+
+**Causes, from the traces**
+- Analytics: the database's answer was right but copied wrongly (50 became 5); a filter came from a sample row (`shipped` when asked for returned); `MONTH()` does not exist in SQLite; two CSV files can not be joined; asked to round an average, the model edited the data file.
+- Languages: a whole function is put inside itself (Rust, Ruby, C++, Swift); Rust and TypeScript are not checked before saving.
+- GIS: it searches the project for facts that are not there, and invents ArcPy calls.
+
 ## Prompt to continue (Claude Code or Codex)
 
 > Continue the siri-cli project in `~/Projects/siri-cli`. That is the working copy; `~/IdeaProjects/siri-cli` is a clone for the editor, so only pull there. Read `AGENTS.md`, this file and `docs/design.md`. Run `git status`, `git log --oneline -5` and `swift test` to see the real state, and never discard, stash or reset uncommitted work.
