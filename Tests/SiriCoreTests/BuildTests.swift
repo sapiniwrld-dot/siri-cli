@@ -156,3 +156,11 @@ private func tracker(_ fields: [FieldPlan], title: String = "Jobs") -> TrackerPl
     #expect(appKind(of: "a serverless job tracker dashboard") == .tracker && appKind(of: "a tip calculator") == .calculator)
     #expect(appKind(of: "a memory card game") == .other && appKind(of: "a website for my bakery") == .site)
 }
+
+@Test func aMisspelledDashboardIdeaIsBuilt() throws {
+    let text = "let\u{27}s try making a dashbaord that tells me my tasks anc year goals, it\u{27}s a template and it is a severless"
+    #expect(try #require(buildIdea(in: text)).text == text)
+    #expect(appKind(of: text) == .tracker)
+    #expect(buildIdea(in: "how do I make a dashbaord?") == nil)
+    #expect(buildIdea(in: "fix the dashbaord") == nil)
+}

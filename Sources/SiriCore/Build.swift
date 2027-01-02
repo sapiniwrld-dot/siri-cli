@@ -16,7 +16,8 @@ private let buildable = #"(?:web ?)?(?:apps?|applications?)|dashboards?|web ?sit
 /// Nil when the message is about code that exists, asks a question, or wants
 /// something that is not a page.
 public func buildIdea(in message: String, inWebProject: Bool = false) -> BuildIdea? {
-    let text = message.trimmingCharacters(in: .whitespacesAndNewlines), lower = text.lowercased()
+    let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = text.lowercased().replacing(/\bmaking\b/, with: "make").replacing(/\bdashbaord\b/, with: "dashboard")
     func has(_ pattern: String) -> Bool { lower.range(of: pattern, options: .regularExpression) != nil }
     guard text.count <= 2_000, !text.hasPrefix("/"),
           has(#"\b(?:build|make|creat\w*|develop|design|code|program|write|need|want|give me|let'?s (?:do|have)|set up)\b(?:\W+\w+){0,10}?\W+(?:\#(buildable))\b"#),

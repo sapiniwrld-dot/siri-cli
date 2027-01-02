@@ -46,6 +46,8 @@ What was added that day:
 - `AppShelf.swift`: built apps are remembered in `~/.siri-cli/apps.json` (encrypted); `/apps` lists them. Opens the default browser, not the editor that owns `.html`.
 - A page that fails its check is not saved. Model answers for apps have a time limit (`limited`).
 
+**Dashboard wording, 2027-01-02:** A regression test now covers the user’s exact request, including `making` and `dashbaord`. The builder recognizes those words while keeping the original idea for planning. The existing terminal and browser acceptance scripts passed on the release build, as did all 231 tests. A real-app run of the exact request saved and opened a checked page. Its generated plan had goals, status, due date and notes, but no separate task list: improving that remains open. The folder was `try-dashboard`, another rough edge.
+
 **Next, in this order**
 1. **Regression check before installing: done, no loss found in the compared groups.** Alternating valid runs of `9ce3f59` and `81d5f0b`: test loop 2, 2, 0 vs 1, 0, 3 of 5 (4/15 each); several 5, 4, 3 vs 4, 5, 4 of 5 (12/15 vs 13/15); languages 4, 5, 5 vs 7, 6, 7 of 7 (14/21 vs 20/21). Both test-loop scores are below the earlier about 3/5. Release `f6cd1ab` passed `swift test` (230 tests), `Scripts/accept.py` and `Scripts/accept-browser.mjs`, and was installed.
 
