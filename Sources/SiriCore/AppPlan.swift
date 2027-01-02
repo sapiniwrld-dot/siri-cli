@@ -86,6 +86,27 @@ public func appKind(of original: String) -> AppKind {
     return .tracker
 }
 
+/// A request for both needs entries for both, even when the model plans only
+/// one kind. Put the kind first among choices so the existing filter uses it.
+func tasksAndGoals(_ original: TrackerPlan, idea: String) -> TrackerPlan {
+    guard idea.contains(/\btasks?\b/.ignoresCase()), idea.contains(/\bgoals?\b/.ignoresCase()) else { return original }
+    var plan = original
+    plan.item = "item"
+    if let first = plan.fields.first, first.kind == .text,
+       first.name.wholeMatch(of: /(?:task|goal)(?: name)?/.ignoresCase()) != nil {
+        plan.fields[0].name = "Name"
+    }
+    if let index = plan.fields.firstIndex(where: { $0.kind == .choice && Set($0.choices.map { $0.lowercased() }).isSuperset(of: ["task", "goal"]) }) {
+        let field = plan.fields.remove(at: index)
+        plan.fields.insert(field, at: min(1, plan.fields.count))
+    } else {
+        let names = Set(plan.fields.map { $0.name.lowercased() })
+        let name = ["Type", "Kind", "Item type"].first { !names.contains($0.lowercased()) } ?? "Task or goal"
+        plan.fields.insert(FieldPlan(name: name, kind: .choice, choices: ["Task", "Goal"]), at: min(1, plan.fields.count))
+    }
+    return plan
+}
+
 // MARK: - Making a plan usable
 
 extension TrackerPlan {
@@ -355,7 +376,7 @@ extension Agent {
             } else {
                 var text = message
                 if case .tracker(let plan)? = current { text += known(plan) }
-                if let plan = try await writePlan(TrackerPlan.self, text, trackerInstructions).checked { return .tracker(plan) }
+                if let plan = try await writePlan(TrackerPlan.self, text, trackerInstructions).checked { return .tracker(current == nil ? tasksAndGoals(plan, idea: idea) : plan) }
             }
         }
         throw ToolError("No usable plan came out of this idea.")

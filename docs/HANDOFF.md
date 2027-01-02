@@ -54,6 +54,8 @@ What was added that day:
 
 **Color choice, 2027-01-02:** An extreme negative number crashed on subtraction. Bounds are now checked first; the regression test reproduced the crash and all 235 tests pass after the fix.
 
+**Tasks and goals, 2027-01-02:** For a new tracker request naming both, the plan now includes a Task/Goal choice, used by the existing filter. A real-app run of the exact request saved and opened a page whose plan included both types; its general page check passed. The two types have not yet been exercised separately in a browser. 236 unit tests and both acceptance scripts passed. Not installed.
+
 **Next, in this order**
 1. **Regression check before installing: done, no loss found in the compared groups.** Alternating valid runs of `9ce3f59` and `81d5f0b`: test loop 2, 2, 0 vs 1, 0, 3 of 5 (4/15 each); several 5, 4, 3 vs 4, 5, 4 of 5 (12/15 vs 13/15); languages 4, 5, 5 vs 7, 6, 7 of 7 (14/21 vs 20/21). Both test-loop scores are below the earlier about 3/5. Release `f6cd1ab` passed `swift test` (230 tests), `Scripts/accept.py` and `Scripts/accept-browser.mjs`, and was installed.
 

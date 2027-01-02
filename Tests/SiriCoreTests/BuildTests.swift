@@ -173,3 +173,15 @@ private func tracker(_ fields: [FieldPlan], title: String = "Jobs") -> TrackerPl
         #expect(buildIdea(in: text) == nil, "\(text)")
     }
 }
+
+@Test func aTasksAndGoalsPlanCanTrackBoth() throws {
+    let original = tracker([.init(name: "Goal name", kind: .text, choices: []), .init(name: "Status", kind: .choice, choices: ["Planned", "Done"])], title: "Year Goals")
+    let idea = "let's try making a dashbaord that tells me my tasks anc year goals"
+    let plan = tasksAndGoals(original, idea: idea)
+    #expect(plan.item == "item")
+    #expect(plan.fields.first?.name == "Name")
+    #expect(plan.fields.contains { $0.kind == .choice && $0.choices == ["Task", "Goal"] })
+    #expect(tasksAndGoals(original, idea: "a goals tracker") == original)
+    let page = page(for: .tracker(plan), id: "goals", currency: "USD")
+    #expect(try #require(savedPlan(in: page)).plan == .tracker(plan))
+}
