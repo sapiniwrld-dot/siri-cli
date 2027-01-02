@@ -56,10 +56,20 @@ public struct AppShelf: Sendable {
 
     /// The newest is last.
     public mutating func remember(_ app: BuiltApp) throws {
-        // Another siri may have added one meanwhile.
-        if let vault, problem == nil, let newer = try? JSONDecoder().decode([BuiltApp].self, from: vault.read(url)) { apps = newer }
+        guard let vault, problem == nil else {
+            apps = apps.filter { $0.root != app.root || $0.path != app.path }.suffix(99) + [app]
+            throw ToolError("This app will be forgotten when siri ends, because the list of apps could not be saved.")
+        }
+        let lock = open(url.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard lock >= 0 else { throw ToolError("Cannot lock the app list.") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX) == 0 else { throw ToolError("Cannot lock the app list.") }
+        defer { flock(lock, LOCK_UN) }
+        if FileManager.default.fileExists(atPath: url.path) {
+            do { apps = try JSONDecoder().decode([BuiltApp].self, from: vault.read(url)) }
+            catch { problem = "\(error)"; throw ToolError("Cannot read the app list; it was left unchanged.") }
+        } else { apps = [] }
         apps = apps.filter { $0.root != app.root || $0.path != app.path }.suffix(99) + [app]
-        guard let vault, problem == nil else { throw ToolError("This app will be forgotten when siri ends, because the list of apps could not be saved.") }
         try vault.write(JSONEncoder().encode(apps), to: url)
     }
 

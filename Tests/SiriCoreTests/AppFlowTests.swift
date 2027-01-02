@@ -192,3 +192,22 @@ private func shelf(_ box: Sandbox) throws -> AppShelf {
     let problems = await PageChecker.check(page(for: .tracker(plan), id: "boxes", currency: "USD"), isApp: true)
     #expect(problems == [])
 }
+
+@Test func aDamagedAppListIsNeverReplaced() throws {
+    let box = try Sandbox(), root = box.root.path
+    var apps = try shelf(box)
+    try apps.remember(BuiltApp(root: root, path: "a/index.html", title: "A", idea: ""))
+    let url = box.base.appendingPathComponent("home/apps.json"), damaged = Data("damaged".utf8)
+    try damaged.write(to: url)
+    #expect(throws: (any Error).self) { try apps.remember(BuiltApp(root: root, path: "b/index.html", title: "B", idea: "")) }
+    #expect(try Data(contentsOf: url) == damaged)
+}
+
+@Test func simultaneousAppSavesKeepBoth() async throws {
+    let box = try Sandbox(), root = box.root.path
+    let first = try shelf(box), second = try shelf(box)
+    async let a: Void = Task.detached { var s = first; try s.remember(BuiltApp(root: root, path: "a/index.html", title: "A", idea: "")) }.value
+    async let b: Void = Task.detached { var s = second; try s.remember(BuiltApp(root: root, path: "b/index.html", title: "B", idea: "")) }.value
+    _ = try await (a, b)
+    #expect(Set(try shelf(box).apps.map(\.title)) == ["A", "B"])
+}
