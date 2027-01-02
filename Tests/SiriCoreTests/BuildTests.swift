@@ -185,3 +185,38 @@ private func tracker(_ fields: [FieldPlan], title: String = "Jobs") -> TrackerPl
     let page = page(for: .tracker(plan), id: "goals", currency: "USD")
     #expect(try #require(savedPlan(in: page)).plan == .tracker(plan))
 }
+
+@Test(arguments: [
+    "put together a budget tracker for me",
+    "i need something to keep track of my bills",
+    "can you build a habit tracker and add a calendar?",
+    "i want a simple site for my bakery with a menu and a contact form",
+    "please make me a to do list to keep track of my tasks",
+    "make me a webiste for my small bakery",
+])
+func conversationalPageRequestsAreRecognized(text: String) {
+    #expect(buildIdea(in: text)?.text == text)
+}
+
+@Test(arguments: [
+    "how do i put together a budget tracker?",
+    "add a calendar to my habit tracker",
+    "i want to add a calendar to my website",
+    "remove the calendar from the dashboard",
+    "build a python script to track bills",
+    "make my existing website faster",
+    "please make a plan for the dashboard",
+])
+func otherConversationalRequestsAreNotNewPages(text: String) {
+    #expect(buildIdea(in: text) == nil)
+}
+
+@Test(arguments: ["open that for me in the browser", "can you open it in my browser please", "show it to me", "open it again"])
+func conversationalOpenRequestsAreRecognized(text: String) { #expect(opensBuild(text)) }
+
+@Test func missingCalendarIsReported() {
+    #expect(missingTrackerFeatures("build a habit tracker and add a calendar").contains { $0.contains("calendar") && $0.contains("not") })
+    #expect(missingTrackerFeatures("build a habit tracker").isEmpty)
+    #expect(trackerTitle("Habit Tracker + Calendar", idea: "habit tracker and calendar") == "Habit Tracker + List")
+    #expect(trackerTitle("Calendar Notes", idea: "notes tracker") == "Calendar Notes")
+}

@@ -11,7 +11,7 @@ public struct BuildIdea: Equatable, Sendable {
 }
 
 /// Things that can be a single web page.
-private let buildable = #"(?:web ?)?(?:apps?|applications?)|dashboards?|web ?sites?|sites?|web ?pages?|landing pages?|home ?pages?|pages?|games?|trackers?|calculators?|planners?|timers?|stopwatch|portfolios?|quiz(?:zes)?|(?:to-?do|shopping|packing|grocery|reading|wish) ?lists?|to-?dos?|clocks?|calendars?|galler(?:y|ies)|converters?|generators?|counters?|flash ?cards?|journals?|organi[sz]ers?|invoices?|menus?|resumes?|notes? app|something (?:to|that) (?:track|plan|organi[sz]e|manage|count|calculate|convert)s?"#
+private let buildable = #"(?:web ?)?(?:apps?|applications?)|dashboards?|web ?sites?|sites?|web ?pages?|landing pages?|home ?pages?|pages?|games?|trackers?|calculators?|planners?|timers?|stopwatch|portfolios?|quiz(?:zes)?|(?:to[ -]?do|shopping|packing|grocery|reading|wish) ?lists?|to-?dos?|clocks?|calendars?|galler(?:y|ies)|converters?|generators?|counters?|flash ?cards?|journals?|organi[sz]ers?|invoices?|menus?|resumes?|notes? app|something (?:to|that) (?:(?:keep|keeps) track of|track|plan|organi[sz]e|manage|count|calculate|convert)s?"#
 
 /// Correct a single missing, extra, wrong or transposed letter in known page
 /// words. Only used for routing; the original request is kept for the model.
@@ -51,14 +51,15 @@ public func buildIdea(in message: String, inWebProject: Bool = false) -> BuildId
     let lower = pageWords(text)
     func has(_ pattern: String) -> Bool { lower.range(of: pattern, options: .regularExpression) != nil }
     guard text.count <= 2_000, !text.hasPrefix("/"),
-          has(#"\b(?:build|make|creat\w*|develop|design|code|program|write|need|want|give me|let'?s (?:do|have)|set up)\b(?:\W+\w+){0,10}?\W+(?:\#(buildable))\b"#),
+          has(#"\b(?:build|make|creat\w*|develop|design|code|program|write|need|want|give me|let'?s (?:do|have)|set up|put together)\b(?:\W+\w+){0,10}?\W+(?:\#(buildable))\b"#),
           // Files, other languages, and work on what is there already.
           !has(#"\w\.(?!com\b|io\b|org\b|net\b)[a-z]{1,5}\b"#),
           !has(#"\b(?:python|swift(?:ui)?|rust|java|kotlin|golang|ruby|php|react|vue|django|flask|node|script|function|class|method|unit tests?|command[- ]line|cli|terminal|ios|android|native|api|backend|database schema)\b"#),
           !has(#"^(?:how|why|what|when|where|who|which|is|are|does|did|explain|tell me)\b"#),
           // "A tracker that opens the website" is new; "a plan for the app" is not.
           !has(#"\b(?:the|this|my|our|your|its) (?:existing |current )?(?:\#(buildable))\b"#) || has(#"\b(?:a|an|another|new|some)\s+(?:(?!the\b|this\b|my\b|our\b|your\b|for\b|to\b|of\b|that\b)\S+\s+){0,5}?(?:\#(buildable))\b"#),
-          !has(#"\b(?:add|fix|rename|remove|delete|refactor)\b"#),
+          !has(#"\b(?:fix|rename|remove|delete|refactor)\b"#),
+          !has(#"^(?:(?:please|can you|could you)\s+)*add\b|\b(?:want|need|like)\s+(?:you\s+)?to\s+add\b"#),
           // There, a page is a part of the site, in the site's own way.
           !inWebProject || !has(#"\b(?:pages?|sites?|websites?)\b"#)
     else { return nil }
@@ -93,7 +94,7 @@ public func changesBuild(_ message: String) -> Bool {
 /// Whether a short message asks to open what was just built, such as "run it now".
 public func opensBuild(_ message: String) -> Bool {
     let words = message.lowercased().replacing("’", with: "'").trimmingCharacters(in: CharacterSet(charactersIn: " .!?\n"))
-    return words.wholeMatch(of: /(?:(?:ok|okay|alright|great|please|now|so|and|then|let's|lets|go ahead|can you|could you|let me|i want to)[, ]+)*(?:run|open|launch|start|show|see|try|view)(?: (?:it|me|this|that|(?:the|my) (?:app|application|page|website|site|game|dashboard|tracker|calculator|result)))*(?: (?:up|now|please|in (?:the|my) browser|for me))*/) != nil
+    return words.wholeMatch(of: /(?:(?:ok|okay|alright|great|please|now|so|and|then|let's|lets|go ahead|can you|could you|let me|i want to)[, ]+)*(?:run|open|launch|start|show|see|try|view)(?: (?:it|me|this|that|(?:the|my) (?:app|application|page|website|site|game|dashboard|tracker|calculator|result)))*(?: (?:up|now|again|please|in (?:the|my) browser|for me|to me))*/) != nil
 }
 
 /// Whether a reply says that a file was changed. The model sometimes claims it
@@ -270,6 +271,15 @@ extension Agent {
     }
 }
 
+/// The tracker template has date fields, but no calendar view.
+func missingTrackerFeatures(_ idea: String) -> [String] {
+    idea.contains(/\bcalendars?\b/.ignoresCase()) ? ["I could not add a calendar view; this page uses a list instead."] : []
+}
+
+func trackerTitle(_ title: String, idea: String) -> String {
+    missingTrackerFeatures(idea).isEmpty ? title : title.replacing(/\bcalendars?\b/.ignoresCase(), with: "List")
+}
+
 public struct BuiltPage: Sendable {
     public var page: String
     /// Nil when it could not be tried out.
@@ -288,7 +298,7 @@ extension Agent {
             step("Planning the app")
             var best: BuiltPage?
             for _ in 1...3 {
-                var plan: AppPlan, notes: [String] = [], renames = old?.renames ?? []
+                var plan: AppPlan, notes: [String] = old == nil && kind == .tracker ? missingTrackerFeatures(idea) : [], renames = old?.renames ?? []
                 switch (old?.plan, change) {
                 case (.tracker(let before)?, let wish?):
                     let done = TrackerChange(wish: wish, plan: before)
@@ -303,6 +313,10 @@ extension Agent {
                 case (.calculator?, let wish?) where calculatorNotes(for: wish) != nil:
                     (plan, notes) = (old!.plan, calculatorNotes(for: wish)!)
                 default: plan = try await planApp(idea, current: old?.plan, change: change)
+                }
+                if old == nil, case .tracker(var tracker) = plan {
+                    tracker.title = trackerTitle(tracker.title, idea: idea)
+                    plan = .tracker(tracker)
                 }
                 if let old, plan == old.plan, let current { return BuiltPage(page: current, problems: [], unchanged: true, notes: notes) }
                 // The entries stay with the id, so a changed app still has them.
