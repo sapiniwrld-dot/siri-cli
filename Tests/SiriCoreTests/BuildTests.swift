@@ -164,3 +164,12 @@ private func tracker(_ fields: [FieldPlan], title: String = "Jobs") -> TrackerPl
     #expect(buildIdea(in: "how do I make a dashbaord?") == nil)
     #expect(buildIdea(in: "fix the dashbaord") == nil)
 }
+
+@Test func commonTyposInPageIdeasAreRecognized() {
+    for text in ["biuld a dashbord", "create a webiste for a bakery", "make a calclator", "make a habit traker", "lets try making a dashbaord"] {
+        #expect(buildIdea(in: text)?.text == text, "\(text)")
+    }
+    for text in ["how do I build a dashbord?", "fix the dashbord", "edit dashboard.swift", "make a sandwich"] {
+        #expect(buildIdea(in: text) == nil, "\(text)")
+    }
+}

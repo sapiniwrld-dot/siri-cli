@@ -78,7 +78,8 @@ public enum AppPlan: Codable, Equatable, Sendable {
 
 public enum AppKind: Equatable, Sendable { case site, tracker, calculator, other }
 
-public func appKind(of idea: String) -> AppKind {
+public func appKind(of original: String) -> AppKind {
+    let idea = pageWords(original)
     if isSite(idea) { return .site }
     if idea.contains(/\b(?:calculators?|converters?|calculate|convert)\b/.ignoresCase()) { return .calculator }
     if idea.contains(/\b(?:games?|quiz(?:zes)?|timers?|stopwatch|clocks?|generators?|counters?|flash ?cards?|drawing|paint|music|player|chess|snake|tetris)\b/.ignoresCase()) { return .other }

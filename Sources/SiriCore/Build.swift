@@ -13,11 +13,42 @@ public struct BuildIdea: Equatable, Sendable {
 /// Things that can be a single web page.
 private let buildable = #"(?:web ?)?(?:apps?|applications?)|dashboards?|web ?sites?|sites?|web ?pages?|landing pages?|home ?pages?|pages?|games?|trackers?|calculators?|planners?|timers?|stopwatch|portfolios?|quiz(?:zes)?|(?:to-?do|shopping|packing|grocery|reading|wish) ?lists?|to-?dos?|clocks?|calendars?|galler(?:y|ies)|converters?|generators?|counters?|flash ?cards?|journals?|organi[sz]ers?|invoices?|menus?|resumes?|notes? app|something (?:to|that) (?:track|plan|organi[sz]e|manage|count|calculate|convert)s?"#
 
+/// Correct a single missing, extra, wrong or transposed letter in known page
+/// words. Only used for routing; the original request is kept for the model.
+func pageWords(_ text: String) -> String {
+    let words = ["build", "create", "develop", "design", "dashboard", "website", "calculator", "tracker", "planner", "calendar", "portfolio", "generator", "converter"]
+    func near(_ a: String, _ b: String) -> Bool {
+        let x = Array(a), y = Array(b)
+        guard abs(x.count - y.count) <= 1 else { return false }
+        if x.count == y.count {
+            let mismatch = x.indices.filter { x[$0] != y[$0] }
+            if mismatch.count == 1 { return true }
+            return mismatch.count == 2 && mismatch[1] == mismatch[0] + 1 && x[mismatch[0]] == y[mismatch[1]] && x[mismatch[1]] == y[mismatch[0]]
+        }
+        let longer = x.count > y.count ? x : y, shorter = x.count > y.count ? y : x
+        var i = 0, j = 0, skipped = false
+        while i < longer.count && j < shorter.count {
+            if longer[i] == shorter[j] { i += 1; j += 1 }
+            else if skipped { return false }
+            else { skipped = true; i += 1 }
+        }
+        return true
+    }
+    var result = text.lowercased()
+    for match in result.matches(of: /[a-z]+/).reversed() {
+        let word = String(match.0)
+        guard !words.contains(word), word.count >= 5 else { continue }
+        let candidates = words.filter { near(word, $0) }
+        if candidates.count == 1 { result.replaceSubrange(match.range, with: candidates[0]) }
+    }
+    return result.replacing(/\bmaking\b/, with: "make")
+}
+
 /// Nil when the message is about code that exists, asks a question, or wants
 /// something that is not a page.
 public func buildIdea(in message: String, inWebProject: Bool = false) -> BuildIdea? {
     let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-    let lower = text.lowercased().replacing(/\bmaking\b/, with: "make").replacing(/\bdashbaord\b/, with: "dashboard")
+    let lower = pageWords(text)
     func has(_ pattern: String) -> Bool { lower.range(of: pattern, options: .regularExpression) != nil }
     guard text.count <= 2_000, !text.hasPrefix("/"),
           has(#"\b(?:build|make|creat\w*|develop|design|code|program|write|need|want|give me|let'?s (?:do|have)|set up)\b(?:\W+\w+){0,10}?\W+(?:\#(buildable))\b"#),
@@ -221,7 +252,8 @@ func wholePage(_ body: String, title: String? = nil) -> String {
 
 /// A website is there to be read, an app to be used.
 public func isSite(_ idea: String) -> Bool {
-    idea.contains(/\b(?:web ?)?(?:sites?|pages?)\b|\b(?:portfolio|resume|menu)s?\b/.ignoresCase()) && !idea.contains(/\b(?:apps?|dashboard|tracker|calculator|game|planner|timer|list|quiz|generator|converter)s?\b/.ignoresCase())
+    let idea = pageWords(idea)
+    return idea.contains(/\b(?:web ?)?(?:sites?|pages?)\b|\b(?:portfolio|resume|menu)s?\b/.ignoresCase()) && !idea.contains(/\b(?:apps?|dashboard|tracker|calculator|game|planner|timer|list|quiz|generator|converter)s?\b/.ignoresCase())
 }
 
 extension Agent {
