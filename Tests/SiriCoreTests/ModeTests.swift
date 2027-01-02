@@ -95,3 +95,9 @@ import Testing
     try box.put("package.json", #"{"scripts":{"test":"vitest"}}"#)
     #expect(detectTestCommand(in: box.root.path) == "npm test")
 }
+
+@Test func extremeColorNumbersAreRejected() {
+    #expect(Settings.Look(choice: String(Int.min)) == nil)
+    #expect(Settings.Look(choice: String(Int.max)) == nil)
+    #expect(Settings.Look(choice: "1") == .color)
+}

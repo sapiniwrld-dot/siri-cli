@@ -52,6 +52,8 @@ What was added that day:
 
 **Page-request typos, 2027-01-02:** A bounded one-letter correction recognizes common build verbs and page types, including swaps, for routing only; the model receives the original words. It is not a general spell checker. 234 tests and both acceptance scripts pass. This has not been measured in alternating `siri-eval` runs and is not installed.
 
+**Color choice, 2027-01-02:** An extreme negative number crashed on subtraction. Bounds are now checked first; the regression test reproduced the crash and all 235 tests pass after the fix.
+
 **Next, in this order**
 1. **Regression check before installing: done, no loss found in the compared groups.** Alternating valid runs of `9ce3f59` and `81d5f0b`: test loop 2, 2, 0 vs 1, 0, 3 of 5 (4/15 each); several 5, 4, 3 vs 4, 5, 4 of 5 (12/15 vs 13/15); languages 4, 5, 5 vs 7, 6, 7 of 7 (14/21 vs 20/21). Both test-loop scores are below the earlier about 3/5. Release `f6cd1ab` passed `swift test` (230 tests), `Scripts/accept.py` and `Scripts/accept-browser.mjs`, and was installed.
 

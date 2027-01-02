@@ -26,7 +26,7 @@ public struct Settings: Codable, Sendable {
         /// Understands a number from the list or a name.
         public init?(choice: String) {
             let choice = choice.lowercased().trimmingCharacters(in: .whitespaces)
-            if let number = Int(choice), Self.allCases.indices.contains(number - 1) { self = Self.allCases[number - 1]; return }
+            if let number = Int(choice), number >= 1, number <= Self.allCases.count { self = Self.allCases[number - 1]; return }
             guard let found = Self.allCases.first(where: { $0.rawValue == choice || $0.title.lowercased() == choice }) else { return nil }
             self = found
         }
